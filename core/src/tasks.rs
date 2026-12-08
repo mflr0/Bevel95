@@ -291,10 +291,10 @@ pub fn drag_step(row: &[(i32, i32)], at: usize, grab: i32, pointer: i32) -> Opti
 }
 
 /// Where along a slide a button is `elapsed` ms after it began: quick at first, gentle at the
-/// end (ease-out, quadratic), in whole pixels, and exactly at `to` once `SLIDE_MS` have passed.
-fn slide_at(from: i32, to: i32, elapsed: u64) -> i32 {
-    let total = SLIDE_MS as i64;
-    let left = total - (elapsed.min(SLIDE_MS) as i64);
+/// end (ease-out, quadratic), in whole pixels, and exactly at `to` once `total` ms have passed.
+fn slide_at(from: i32, to: i32, elapsed: u64, total: u64) -> i32 {
+    let left = (total - elapsed.min(total)) as i64;
+    let total = total as i64;
     from + ((i64::from(to - from) * (total * total - left * left)) / (total * total)) as i32
 }
 
@@ -314,10 +314,10 @@ struct Drawn {
 }
 
 impl Drawn {
-    fn left_at(&self, now: u64) -> i32 {
+    fn left_at(&self, now: u64, slide_ms: u64) -> i32 {
         match self.slide {
             _ if self.dragged => self.left,
-            Some((from, start)) => slide_at(from, self.place, now.saturating_sub(start)),
+            Some((from, start)) => slide_at(from, self.place, now.saturating_sub(start), slide_ms),
             None => self.place,
         }
     }
@@ -330,11 +330,23 @@ impl Drawn {
 /// (released, Esc, the mouse lost). If the places themselves change (a window opened or closed,
 /// so the buttons got another width) everything is put at its place at once. The platform
 /// uses it only while a drag or a slide lasts (`clear` at rest), so nothing else ever slides.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Motion {
     drawn: Vec<Drawn>,
     row: Vec<(i32, i32)>,
+    /// How long a slide takes (`SLIDE_MS`; Windows 7's slots: `SEVEN_SLIDE_MS`).
+    pub slide_ms: u64,
 }
+
+impl Default for Motion {
+    fn default() -> Motion {
+        Motion { drawn: Vec::new(), row: Vec::new(), slide_ms: SLIDE_MS }
+    }
+}
+
+/// How long one of Windows 7's slots takes to slide into its place: measured on Windows 7 at
+/// 150% (2026-12-08, frames 45 ms apart) at about 250 ms, slowing down to its end.
+pub const SEVEN_SLIDE_MS: u64 = 250;
 
 impl Motion {
     /// The frame at `now` (ms, any steady clock): `keys` are the buttons of the row in the order
@@ -355,14 +367,14 @@ impl Motion {
                 let slide = match before.iter().find(|d| d.key == key) {
                     // Its place changed, or it was let go: it slides from where it is now.
                     Some(d) if d.dragged || d.place != place => {
-                        let from = d.left_at(now);
+                        let from = d.left_at(now, self.slide_ms);
                         (from != place).then_some((from, now))
                     }
-                    Some(d) => d.slide.filter(|&(_, start)| now.saturating_sub(start) < SLIDE_MS),
+                    Some(d) => d.slide.filter(|&(_, start)| now.saturating_sub(start) < self.slide_ms),
                     None => None,
                 };
                 let mut d = Drawn { key: key.to_string(), place, left: place, dragged: false, slide };
-                d.left = d.left_at(now);
+                d.left = d.left_at(now, self.slide_ms);
                 d
             })
             .collect();
@@ -371,12 +383,12 @@ impl Motion {
 
     /// A slide is still under way at `now` (so the next frame differs from the last).
     pub fn sliding(&self, now: u64) -> bool {
-        self.drawn.iter().any(|d| !d.dragged && d.slide.is_some_and(|(_, start)| now.saturating_sub(start) < SLIDE_MS))
+        self.drawn.iter().any(|d| !d.dragged && d.slide.is_some_and(|(_, start)| now.saturating_sub(start) < self.slide_ms))
     }
 
     /// Everything at rest: the next frame starts afresh.
     pub fn clear(&mut self) {
-        *self = Motion::default();
+        *self = Motion { slide_ms: self.slide_ms, ..Motion::default() };
     }
 }
 
@@ -484,15 +496,15 @@ mod tests {
     #[test]
     fn a_slide_takes_a_tenth_of_a_second_and_ends_exactly() {
         assert_eq!(SLIDE_MS, 100);
-        assert_eq!(slide_at(102, 0, 0), 102);
+        assert_eq!(slide_at(102, 0, 0, SLIDE_MS), 102);
         // Quick at first, gentle at the end: three quarters of the way at half the time.
-        assert_eq!(slide_at(102, 0, 50), 26);
-        assert_eq!(slide_at(0, 102, 50), 76);
-        assert_eq!(slide_at(0, 102, 99), 101);
-        assert_eq!(slide_at(0, 102, 100), 102);
-        assert_eq!(slide_at(0, 102, 5000), 102);
+        assert_eq!(slide_at(102, 0, 50, SLIDE_MS), 26);
+        assert_eq!(slide_at(0, 102, 50, SLIDE_MS), 76);
+        assert_eq!(slide_at(0, 102, 99, SLIDE_MS), 101);
+        assert_eq!(slide_at(0, 102, 100, SLIDE_MS), 102);
+        assert_eq!(slide_at(0, 102, 5000, SLIDE_MS), 102);
         // Every frame a whole pixel on, never back.
-        let steps: Vec<i32> = (0..=100).map(|t| slide_at(0, 102, t)).collect();
+        let steps: Vec<i32> = (0..=100).map(|t| slide_at(0, 102, t, SLIDE_MS)).collect();
         assert!(steps.windows(2).all(|w| w[0] <= w[1]));
     }
 

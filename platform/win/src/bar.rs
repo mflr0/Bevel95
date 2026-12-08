@@ -471,6 +471,13 @@ pub struct App {
     drag_from: Option<usize>,
     /// The pointer across the bar (screen pixels) at the last move of a drag.
     drag_x: i32,
+    /// Windows 7's slots, each known by who it is (a pinned shortcut's file, or the program file of
+    /// a running program not pinned): the order the person dragged them into (kept in
+    /// `seven-order.txt`), the order of every slot at the last paint, and a slot held down with the
+    /// left button (`seven_drag_move`).
+    seven_order: Vec<String>,
+    seven_ids: Vec<String>,
+    seven_drag: Option<SevenDrag>,
     /// Where the task buttons are drawn while one is dragged or they slide (`tasks::Motion`),
     /// and since when the MOTION timer runs, with how many frames were painted and how many
     /// times the timer came (`None`: at rest).
@@ -648,6 +655,11 @@ impl App {
     /// of hidden icons are enlarged by it; the bar by `bar_scale`.
     pub fn seven_factor(&self) -> Scale {
         if self.bar_style == bevel_core::theme::BarStyle::Seven { bevel_core::seven::enlarged(self.scale.quarters()).1 } else { Scale::ONE }
+    }
+
+    /// A 7 task button is being dragged (held and moved past the drag threshold).
+    pub fn seven_dragging(&self) -> bool {
+        self.seven_drag.as_ref().is_some_and(|d| d.grab.is_some())
     }
 
     /// The bar window's own scale: 1 while Windows 7's bar is drawn at the screen's pixels
@@ -1142,6 +1154,9 @@ pub fn run() -> u32 {
             press: None,
             drag_from: None,
             drag_x: 0,
+            seven_order: load_seven_order(),
+            seven_ids: Vec::new(),
+            seven_drag: None,
             motion: Motion::default(),
             motion_on: None,
             epoch: Instant::now(),
@@ -2890,9 +2905,8 @@ fn drag_threshold(scale: Scale) -> i32 {
 /// shown, and takes the place its middle is over (`tasks::drag_step`); the neighbours slide out
 /// of its way as the bar paints (`tasks::Motion`, on the MOTION timer).
 fn drag_move(bar: HWND, x: i32) {
-    // No dragging of Windows 7's slots in this version (brief 114).
     if with_app(|app| app.bar_style == theme::BarStyle::Seven).unwrap_or(false) {
-        return;
+        return seven_drag_move(bar, x);
     }
     let Some(started) = with_app(|app| {
         let threshold = drag_threshold(app.bar_scale());
@@ -2905,6 +2919,7 @@ fn drag_move(bar: HWND, x: i32) {
         app.drag_x = x;
         if started {
             app.drag_from = app.pressed;
+            app.motion.slide_ms = tasks::SLIDE_MS;
             // From now on Esc is the drag's (an atomic switch: nothing waits here).
             keys::set_dragging(true);
         }
@@ -2933,6 +2948,125 @@ fn drag_move(bar: HWND, x: i32) {
     invalidate_tasks(bar);
 }
 
+/// A slot of Windows 7's bar held down with the left button (`App::seven_drag`).
+struct SevenDrag {
+    /// Who the slot is (`App::seven_ids`).
+    id: String,
+    /// Where the press was (bar window pixels).
+    start_x: i32,
+    /// Once dragged: the point of the slot under the pointer, from its left (bar pixels).
+    grab: Option<i32>,
+    /// The order when the press began (Esc, the mouse lost).
+    saved: Vec<String>,
+}
+
+/// How far the pointer goes sideways before a held slot of Windows 7's bar is dragged, at 100%
+/// (more than it: measured 12 pixels at 150% on Windows 7, 2026-12-08; scaled like the bar).
+const SEVEN_DRAG_THRESHOLD: i32 = 8;
+
+/// Windows 7's slots shown in `l`, left to right: each one's place and who it is (a pinned
+/// shortcut's file, else the program file of a running program not pinned).
+fn seven_row(app: &App, l: &BarLayout) -> Vec<(Rect, String)> {
+    let mut row: Vec<(Rect, String)> = l.pinned.iter().zip(&app.ql.shortcuts).map(|(r, s)| (*r, s.path.display().to_string())).collect();
+    let running: Vec<(Rect, String)> =
+        l.tasks.iter().zip(&app.groups).filter(|(r, _)| !row.iter().any(|(p, _)| p == *r)).map(|(r, g)| (*r, g.key.clone())).collect();
+    row.extend(running);
+    row.retain(|(r, _)| r.w > 0);
+    row.sort_by_key(|(r, _)| r.x);
+    row
+}
+
+/// The pointer moved to `x` (bar window pixels) with a slot of Windows 7's bar held: past Windows
+/// 7's threshold the slot follows the pointer from where it is (it does not jump to keep the
+/// pressed point under the pointer), and takes the place its middle is over
+/// (`tasks::drag_step`): a pinned program and a running one alike, anywhere among the others. The
+/// others slide out of its way (`tasks::Motion`, in Windows 7's time). Measured on Windows 7 at
+/// 150%, 2026-12-08.
+fn seven_drag_move(bar: HWND, x: i32) {
+    let started = with_app(|app| {
+        app.seven_drag.as_ref()?;
+        let row = seven_row(app, app.layout.as_ref()?);
+        let threshold = app.scale.len(SEVEN_DRAG_THRESHOLD);
+        let ox = app.bar_scale().old(x);
+        let d = app.seven_drag.as_mut()?;
+        let at = row.iter().position(|(_, id)| *id == d.id)?;
+        let started = d.grab.is_none();
+        if started {
+            if (x - d.start_x).abs() <= threshold {
+                return None;
+            }
+            d.grab = Some(ox - row[at].0.x);
+            // From now on Esc is the drag's.
+            keys::set_dragging(true);
+            app.motion.slide_ms = tasks::SEVEN_SLIDE_MS;
+        }
+        app.drag_x = x;
+        let places: Vec<(i32, i32)> = row.iter().map(|(r, _)| (r.x, r.w)).collect();
+        let (to, _) = tasks::drag_step(&places, at, d.grab?, ox)?;
+        if to != at {
+            let ids = &mut app.seven_ids;
+            let (from, target) = (ids.iter().position(|i| *i == d.id)?, ids.iter().position(|i| *i == row[to].1)?);
+            let id = ids.remove(from);
+            ids.insert(target, id);
+            app.seven_order = app.seven_ids.clone();
+        }
+        Some(started)
+    })
+    .flatten();
+    let Some(started) = started else {
+        return;
+    };
+    if started {
+        start_motion(bar);
+    }
+    // SAFETY: our own window.
+    unsafe { InvalidateRect(bar, null(), 0) };
+}
+
+/// A drag of Windows 7's slots ends without a drop (Esc, the mouse lost): the slots go back where
+/// they were. Returns whether a slot was dragged.
+fn end_seven_drag(bar: HWND) -> bool {
+    let dragged = with_app(|app| match app.seven_drag.take() {
+        Some(d) if d.grab.is_some() => {
+            app.seven_order = d.saved.clone();
+            app.seven_ids = d.saved;
+            true
+        }
+        _ => false,
+    })
+    .unwrap_or(false);
+    if dragged {
+        keys::set_dragging(false);
+        // SAFETY: our own window.
+        unsafe { InvalidateRect(bar, null(), 0) };
+    }
+    dragged
+}
+
+/// The file that keeps the order of Windows 7's slots the person dragged them into
+/// (`App::seven_order`), one a line (the log never names them).
+fn seven_order_file() -> std::path::PathBuf {
+    data_dir().join("seven-order.txt")
+}
+
+fn save_seven_order() {
+    let Some(order) = with_app(|app| app.seven_order.clone()) else {
+        return;
+    };
+    let text: String = order.iter().map(|id| format!("{id}
+")).collect();
+    if let Err(e) = state_file::save(&seven_order_file(), &text)
+        && !state_file::is_read_only(&e)
+    {
+        log(&format!("could not save the order of Windows 7's slots: {e}"));
+    }
+}
+
+fn load_seven_order() -> Vec<String> {
+    let text = state_file::load(&seven_order_file()).text();
+    text.map(|t| t.lines().filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default()
+}
+
 /// Starts the MOTION timer (a drag began), unless it runs already.
 fn start_motion(bar: HWND) {
     let begins = with_app(|app| {
@@ -2955,7 +3089,7 @@ fn start_motion(bar: HWND) {
 /// buttons' places.
 fn motion_step(bar: HWND) {
     let at_rest = with_app(|app| {
-        let dragging = app.press.as_ref().is_some_and(|p| p.dragging);
+        let dragging = app.press.as_ref().is_some_and(|p| p.dragging) || app.seven_dragging();
         let now = app.epoch.elapsed().as_millis() as u64;
         if let Some((_, _, steps)) = app.motion_on.as_mut() {
             *steps += 1;
@@ -3857,7 +3991,7 @@ fn paint_bar(bar: HWND) {
         let mut fb = Framebuffer::new(width_1x, app.bar_rows(), 0);
         // A dragged button keeps the look it had before the press (raised, or sunken for the
         // window in front); only a press that is not (yet) a drag looks pushed in.
-        let dragging = app.press.as_ref().is_some_and(|p| p.dragging);
+        let dragging = app.press.as_ref().is_some_and(|p| p.dragging) || app.seven_dragging();
         let tasks = app
             .groups
             .iter()
@@ -4012,6 +4146,31 @@ fn paint_bar(bar: HWND) {
             // Step 5: at 1.25, 1.5 and 2 the bar as Windows 7 drew those scales, not enlarged.
             state.seven_dpi = app.seven_native().unwrap_or_default();
             state.seven_thick = app.seven_thick_lines;
+            // The order the person dragged the slots into, of the slots there are now: a program
+            // closed since, or a shortcut no longer pinned, loses its place (back, it comes last,
+            // as in Windows 7).
+            use bevel_core::seven_bar::SlotOf;
+            let slot_of = |id: &String| {
+                links.iter().position(|l| l == id).map(|k| SlotOf::Pinned(k, None)).or_else(|| programs.iter().position(|p| p == id).map(SlotOf::Task))
+            };
+            state.seven_order = app.seven_order.iter().filter_map(slot_of).collect();
+            let order = bevel_core::seven_bar::slots(&state);
+            let id_of = |s: &SlotOf| match *s {
+                SlotOf::Pinned(k, _) => links[k].clone(),
+                SlotOf::Task(t) => programs[t].clone(),
+            };
+            app.seven_ids = order.iter().map(id_of).collect();
+            let ids = &app.seven_ids;
+            app.seven_order.retain(|id| ids.contains(id));
+            // The dragged slot looks held wherever the pointer is (the places under it are others').
+            if let Some(d) = app.seven_drag.as_ref().filter(|d| d.grab.is_some())
+                && let Some(s) = app.seven_ids.iter().position(|id| *id == d.id).map(|i| order[i])
+            {
+                state.pointer = Some(match s {
+                    SlotOf::Pinned(k, None) => bevel_core::paint::PointerPart::Pinned(k),
+                    SlotOf::Pinned(_, Some(t)) | SlotOf::Task(t) => bevel_core::paint::PointerPart::Task(t),
+                });
+            }
         }
         state.seven_glass = if app.aero_glass() {
             crate::glass::glass_for(bar, &app.placed, &app.monitor, app.seven_color, app.seven_transparency, &mut app.backdrop)
@@ -4022,6 +4181,19 @@ fn paint_bar(bar: HWND) {
         if let Some((_, frames, _)) = app.motion_on.as_mut() {
             *frames += 1;
             let layout = paint::bar_layout(app.theme, &app.fonts(), width_1x, &state);
+            let now = app.epoch.elapsed().as_millis() as u64;
+            // Windows 7's slots shown, the held one where the pointer puts it.
+            if app.bar_style == theme::BarStyle::Seven {
+                let shown = seven_row(app, &layout);
+                let row: Vec<(i32, i32)> = shown.iter().map(|(r, _)| (r.x, r.w)).collect();
+                let keys: Vec<&str> = shown.iter().map(|(_, id)| id.as_str()).collect();
+                let dragged = app.seven_drag.as_ref().and_then(|d| {
+                    let at = shown.iter().position(|(_, id)| *id == d.id)?;
+                    tasks::drag_step(&row, at, d.grab?, app.bar_scale().old(app.drag_x)).map(|(_, left)| (at, left))
+                });
+                state.task_x = app.motion.frame(&keys, &row, dragged, now);
+                state.task_on_top = dragged.map(|(at, _)| at);
+            }
             let row: Vec<(i32, i32)> = layout.tasks.iter().map(|r| (r.x, r.w)).collect();
             let first = layout.first_task;
             // The dragged button: where the pointer puts it in the row shown.
@@ -4034,9 +4206,10 @@ fn paint_bar(bar: HWND) {
                     tasks::drag_step(&row, at, p.grab, app.bar_scale().old(app.drag_x)).map(|(_, left)| (at, left))
                 });
             let keys: Vec<&str> = app.groups.iter().skip(first).take(row.len()).map(|g| g.key.as_str()).collect();
-            let now = app.epoch.elapsed().as_millis() as u64;
-            state.task_x = app.motion.frame(&keys, &row, dragged, now);
-            state.task_on_top = dragged.map(|(at, _)| at);
+            if app.bar_style != theme::BarStyle::Seven {
+                state.task_x = app.motion.frame(&keys, &row, dragged, now);
+                state.task_on_top = dragged.map(|(at, _)| at);
+            }
         }
         let finals = final_pictures(app, &mut state, width_1x);
         let bar_scale = app.bar_scale();
@@ -5088,6 +5261,13 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 unsafe { SetCapture(bar) };
                 return 0;
             }
+            // A slot of Windows 7's bar held: dragged, it moves (`seven_drag_move`).
+            with_app(|app| {
+                let (ox, oy) = (app.bar_scale().old(x), app.bar_scale().old(y));
+                let seven = app.bar_style == theme::BarStyle::Seven;
+                let held = app.layout.as_ref().filter(|_| seven).and_then(|l| seven_row(app, l).into_iter().find(|(r, _)| r.contains(ox, oy)));
+                app.seven_drag = held.map(|(_, id)| SevenDrag { id, start_x: x, grab: None, saved: app.seven_ids.clone() });
+            });
             // Windows 7's Show desktop and a pinned program that is not running (brief 114).
             if task_at(x, y).is_none()
                 && let Some(extra) = seven_extra_at(x, y)
@@ -5207,6 +5387,25 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if crate::tray_choice::set_for_key(key, bevel_core::tray_choice::Choice::Show) {
                         log("notification area: an icon was dragged out of the box onto the bar");
                     }
+                    return 0;
+                }
+            }
+            // A slot of Windows 7's bar let go after a drag: in another place, nothing is clicked
+            // or started; back in its own, the release goes on as a click (as brief 90's buttons).
+            if let Some(d) = with_app(|app| app.seven_drag.take()).flatten().filter(|d| d.grab.is_some()) {
+                keys::set_dragging(false);
+                if with_app(|app| app.seven_ids != d.saved).unwrap_or(false) {
+                    PINNED_PRESS.with(|p| p.borrow_mut().take());
+                    give_back_mouse(bar);
+                    with_app(|app| {
+                        app.pressed = None;
+                        app.press = None;
+                        app.press_front = None;
+                    });
+                    save_seven_order();
+                    log("Windows 7's bar: a slot was dragged to another place");
+                    // SAFETY: our own window.
+                    unsafe { InvalidateRect(bar, null(), 0) };
                     return 0;
                 }
             }
@@ -5330,6 +5529,10 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 keys::set_dragging(false);
                 log("task buttons: a drag lost the mouse; the button went back");
             }
+            if end_seven_drag(bar) {
+                PINNED_PRESS.with(|p| p.borrow_mut().take());
+                log("Windows 7's bar: a drag lost the mouse; the slot went back");
+            }
             if held {
                 // SAFETY: our own window.
                 unsafe { InvalidateRect(bar, null(), 0) };
@@ -5337,6 +5540,13 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             return 0;
         }
         m if m == keys::WM_DRAG_ESC.id() => {
+            // Windows 7's slot goes back; the release that follows does nothing.
+            if end_seven_drag(bar) {
+                PINNED_PRESS.with(|p| p.borrow_mut().take());
+                give_back_mouse(bar);
+                log("Windows 7's bar: Esc ended a drag; the slot went back");
+                return 0;
+            }
             if with_app(|app| app.press.as_ref().is_some_and(|p| p.dragging)).unwrap_or(false) {
                 end_press(bar, true);
                 log("task buttons: Esc ended a drag; the button went back");

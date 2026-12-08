@@ -28,8 +28,10 @@ pub enum SlotOf {
     Task(usize),
 }
 
-/// The slots in order (`SlotOf`): the pinned programs, then the running ones not pinned. A task
-/// claimed by two pinned shortcuts stands in the first one's place only.
+/// The slots in order (`SlotOf`): the pinned programs, then the running ones not pinned, except
+/// that those the person dragged come first, in that order (`Bar::seven_order`; a program
+/// started since, or pinned since, comes after them, as in Windows 7). A task claimed by two
+/// pinned shortcuts stands in the first one's place only.
 pub fn slots(bar: &Bar) -> Vec<SlotOf> {
     let mut claimed = vec![false; bar.tasks.len()];
     let mut out = Vec::with_capacity(bar.pinned.len() + bar.tasks.len());
@@ -41,6 +43,13 @@ pub fn slots(bar: &Bar) -> Vec<SlotOf> {
         out.push(SlotOf::Pinned(k, task));
     }
     out.extend((0..bar.tasks.len()).filter(|&t| !claimed[t]).map(SlotOf::Task));
+    let rank = |s: &SlotOf| {
+        bar.seven_order.iter().position(|&o| match (o, *s) {
+            (SlotOf::Pinned(a, _), SlotOf::Pinned(b, _)) => a == b,
+            (o, s) => o == s,
+        })
+    };
+    out.sort_by_key(|s| rank(s).unwrap_or(usize::MAX));
     out
 }
 
@@ -265,22 +274,41 @@ fn windows_of(bar: &Bar, s: &SlotOf) -> usize {
 /// The 1x boxes of the slots' program pictures (32×32, 4 from the top, centred in each shown
 /// slot's frame: `seven::icon_x`).
 pub fn live_icon_boxes(fonts: &Fonts, width: i32, bar: &Bar) -> Vec<(LiveIcon, Rect)> {
-    let (p, l) = planned(fonts, width, bar);
-    p.shown
+    let (p, mut l) = planned(fonts, width, bar);
+    held(bar, &mut l);
+    let mut boxes: Vec<(LiveIcon, Rect)> = p
+        .shown
         .iter()
         .zip(&l.slots)
         .map(|(s, r)| {
             let side = l.dpi.icon();
             (live_icon_of(s), Rect::new(r.x + seven::icon_x(l.dpi, r.w, windows_of(bar, s)), r.y + (r.h - side) / 2, side, side))
         })
-        .collect()
+        .collect();
+    on_top(&mut boxes, bar.task_on_top);
+    boxes
+}
+
+/// A slot dragged, or sliding into its place (`Bar::task_x`): drawn where the motion puts it.
+fn held(bar: &Bar, l: &mut seven::Layout) {
+    for (r, &x) in l.slots.iter_mut().zip(&bar.task_x) {
+        r.x = x;
+    }
+}
+
+/// The dragged slot's (`Bar::task_on_top`) drawn last, over the others.
+fn on_top<T>(drawn: &mut Vec<T>, top: Option<usize>) {
+    if let Some(top) = top.filter(|&t| t < drawn.len()) {
+        let it = drawn.remove(top);
+        drawn.push(it);
+    }
 }
 
 /// Paints the 7 bar (the framebuffer 40 tall) and returns where everything went.
 pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
     PAINTED.with(|p| p.set(p.get() + 1));
     let space = clock_space(fonts, bar);
-    let (p, l) = planned(fonts, fb.width, bar);
+    let (p, mut l) = planned(fonts, fb.width, bar);
     let task_icon = |t: usize| -> Option<Icon> {
         bar.big_icons.get(t).cloned().flatten().or_else(|| bar.tasks.get(t).and_then(|task| task.icon.as_ref()).map(doubled))
     };
@@ -292,7 +320,7 @@ pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
     let later = |s: &SlotOf| bar.drawn_later.contains(&live_icon_of(s));
     // Under the pointer and held (brief 116).
     let at = |part: PointerPart| (bar.pointer == Some(part), bar.pointer == Some(part) && bar.pointer_down);
-    let seven_slots: Vec<Slot> = p
+    let mut seven_slots: Vec<Slot> = p
         .shown
         .iter()
         .map(|s| {
@@ -322,6 +350,9 @@ pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
             if later(s) { Slot { icon: None, ..slot } } else { slot }
         })
         .collect();
+    held(bar, &mut l);
+    on_top(&mut seven_slots, bar.task_on_top);
+    on_top(&mut l.slots, bar.task_on_top);
     let blank = Icon { width: 16, height: 16, pixels: vec![0; 256] };
     let press = |part: PointerPart| match at(part) {
         (_, true) => Press::Pressed,
@@ -472,6 +503,48 @@ mod tests {
         let targets = [Some("c:\\windows\\NOTEPAD.EXE".to_string()), None, Some("C:\\Tools\\paint".to_string()), Some("C:\\Tools\\paint.exe".to_string())];
         assert_eq!(pin_tasks(&targets, &programs), [Some(0), None, None, Some(1)]);
         assert_eq!(pin_tasks(&[Some(String::new())], &[String::new()]), [None], "an empty program path never matches");
+    }
+
+    /// Dragged, the slots keep the person's order (Windows 7 lets a running program go between the
+    /// pinned ones): a running pinned one by its pinned place, whatever its task; a slot the order
+    /// does not hold (started or pinned since) after the others.
+    #[test]
+    fn the_slots_keep_the_dragged_order() {
+        let bar = Bar {
+            tasks: vec![task(TaskState::Normal), task(TaskState::Active), task(TaskState::Normal)],
+            pinned: vec![Pinned { icon: None, task: None }, Pinned { icon: None, task: Some(1) }],
+            seven_order: vec![SlotOf::Task(2), SlotOf::Pinned(1, None), SlotOf::Pinned(0, None)],
+            ..Bar::default()
+        };
+        assert_eq!(slots(&bar), [SlotOf::Task(2), SlotOf::Pinned(1, Some(1)), SlotOf::Pinned(0, None), SlotOf::Task(0)]);
+    }
+
+    /// While a slot is dragged it is drawn where the motion puts it, over the others; the places
+    /// the bar answers clicks with stay where they are.
+    #[test]
+    fn a_dragged_slot_is_drawn_where_it_is_held() {
+        let regular = crate::text::Font::parse(include_str!("../tests/fixtures/tahoma-11px.font")).unwrap();
+        let bold = crate::text::Font::parse(include_str!("../tests/fixtures/tahoma-11px-bold.font")).unwrap();
+        let fonts = Fonts { regular: &regular, bold: &bold };
+        let red = Icon { width: 32, height: 32, pixels: vec![0xFFFF_0000; 1024] };
+        let blue = Icon { width: 32, height: 32, pixels: vec![0xFF00_00FF; 1024] };
+        let bar = Bar {
+            pinned: vec![Pinned { icon: Some(red), task: None }, Pinned { icon: Some(blue), task: None }],
+            ..Bar::default()
+        };
+        let painted = |bar: &Bar| {
+            let mut fb = Framebuffer::new(400, 40, 0xFF00_0000);
+            let l = paint_bar(&mut fb, &fonts, bar);
+            (fb, l)
+        };
+        let (still, l) = painted(&bar);
+        assert_eq!((l.pinned[0].x, l.pinned[1].x), (59, 121));
+        assert_eq!((still.get(59 + 14, 4), still.get(121 + 14, 4)), (0xFFFF_0000, 0xFF00_00FF));
+        // The first held 40 to the right, over the second.
+        let (held, l) = painted(&Bar { task_x: vec![99, 121], task_on_top: Some(0), ..bar.clone() });
+        assert_eq!((l.pinned[0].x, l.pinned[1].x), (59, 121));
+        assert_eq!((held.get(99 + 14, 4), held.get(121 + 14, 4)), (0xFFFF_0000, 0xFFFF_0000));
+        assert!(![0xFFFF_0000, 0xFF00_00FF].contains(&held.get(59 + 14, 4)), "its place left empty");
     }
 
     /// The layout at several widths: the orb, slots 60 wide every 62 from 59 (a running pinned

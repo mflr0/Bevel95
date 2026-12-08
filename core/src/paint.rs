@@ -54,7 +54,7 @@ pub struct Bar {
     pub scroll_pressed: Option<ScrollArrow>,
     /// While task buttons are dragged or slide (`tasks::Motion`): where each button of the
     /// row shown is drawn (its left), in the order of the row; empty, or missing for a button,
-    /// means at its place.
+    /// means at its place. Under the 7 style the row is the slots shown.
     pub task_x: Vec<i32>,
     /// The button of the row shown that is being dragged: drawn last, over the others.
     pub task_on_top: Option<usize>,
@@ -90,6 +90,10 @@ pub struct Bar {
     /// Under the 7 style's Aero look: the glass behind the bar, the bar's size
     /// (`seven::glass::glass`). None: Windows 7 Basic.
     pub seven_glass: Option<crate::fb::Framebuffer>,
+    /// Windows 7's slots in the order the person dragged them into (a pinned program by its
+    /// index into `pinned`, its task aside; a running program not pinned by its task):
+    /// `seven_bar::slots` puts those first, in that order, and the others after in their own.
+    pub seven_order: Vec<crate::seven_bar::SlotOf>,
     /// Under the 7 style, no notification icon is hidden in the box the arrow opens, so the arrow
     /// is not drawn (brief 125; `tray` then holds every icon). False: the arrow shows.
     pub tray_all_shown: bool,
