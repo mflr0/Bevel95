@@ -64,8 +64,9 @@ const WM_MENU_PRESENT: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP
 pub enum Kind {
     /// The bar's right-click menu: entries are `bar_menu` entries (first: right-clicked on the
     /// clock, so it starts with Adjust Date/Time; second: a newer version was known when it
-    /// opened, so it starts with "Updated version available!", brief 125).
-    BarMenu(bool, bool),
+    /// opened, so it starts with "Updated version available!", brief 125; third: under the 7
+    /// style, Windows 7's menu as it was when it opened, `bar_menu::menu_in`).
+    BarMenu(bool, bool, Option<bar_menu::Seven>),
     /// Its Bevel95 submenu: entries are `bar_menu::own_entry` ones.
     BarOwn(bar_menu::Own),
     /// The Theme submenu: entry i is the look `bar_menu::theme_at(i)`.
@@ -99,6 +100,13 @@ pub enum Kind {
     Fixed(StartEntry),
     /// The speaker's right-click menu: Open Volume Controls, Adjust Audio Properties.
     Speaker,
+    /// Under the 7 style, Windows 7's own menus: the speaker's (`volume::seven_speaker_menu`),
+    /// the network icon's (`status::seven_network_menu`), the Start orb's and Show desktop's
+    /// (`bar_menu::seven_orb_menu`, `seven_show_desktop_menu`).
+    SevenSpeaker,
+    SevenNetwork,
+    SevenOrb,
+    SevenShowDesktop,
     /// The network icon's menu (`status::network_menu`) and the battery icon's.
     Network,
     Power,
@@ -212,8 +220,23 @@ pub fn open(bar: HWND, x: i32, y: i32, clock: bool) {
     // A newer version known (brief 125): its entry first, in bold. The menu keeps what it was
     // opened with, so a check answering meanwhile never shifts what an entry does.
     let newer = crate::update_check::newer().is_some();
-    let menu = Menu { show_keys, ..bar_menu::menu_for(era, clock, newer) };
-    open_root(bar, Kind::BarMenu(clock, newer), menu, MenuStyle::Popup, At::Point(x, y));
+    let seven = with_app(|app| {
+        (app.bar_style == bevel_core::theme::BarStyle::Seven).then(|| {
+            let windows: Vec<u64> = app.groups.iter().flat_map(|g| g.windows.iter().copied()).collect();
+            bar_menu::Seven { undo: window_list::arranged(), desktop_shown: window_list::all_minimized(&windows) }
+        })
+    })
+    .flatten();
+    let menu = Menu { show_keys, ..bar_menu::menu_in(era, clock, newer, seven) };
+    open_root(bar, Kind::BarMenu(clock, newer, seven), menu, MenuStyle::Popup, At::Point(x, y));
+}
+
+/// Under the 7 style: opens the Start orb's (`orb`) or Show desktop's right-click menu for a click
+/// at screen point (x, y).
+pub fn open_seven_menu(bar: HWND, orb: bool, x: i32, y: i32) {
+    let (kind, menu) =
+        if orb { (Kind::SevenOrb, bar_menu::seven_orb_menu()) } else { (Kind::SevenShowDesktop, bar_menu::seven_show_desktop_menu()) };
+    open_root(bar, kind, menu, MenuStyle::Popup, At::Point(x, y));
 }
 
 /// Opens the Quick Launch band's own menu for a right-click on its grips, lines or gaps at screen
@@ -317,9 +340,13 @@ pub fn open_task_menu(bar: HWND, index: usize, x: i32, y: i32) {
 
 /// Opens the speaker's right-click menu for a click at screen point (x, y).
 pub fn open_speaker_menu(bar: HWND, x: i32, y: i32) {
-    let Some(era) = with_app(|app| app.era) else {
+    let Some((era, style)) = with_app(|app| (app.era, app.bar_style)) else {
         return;
     };
+    if style == bevel_core::theme::BarStyle::Seven {
+        open_root(bar, Kind::SevenSpeaker, volume::seven_speaker_menu(), MenuStyle::Popup, At::Point(x, y));
+        return;
+    }
     let menu = volume::speaker_menu(era.always_shows_keys());
     open_root(bar, Kind::Speaker, menu, MenuStyle::Popup, At::Speaker(era, x, y));
 }
@@ -328,9 +355,13 @@ pub fn open_speaker_menu(bar: HWND, x: i32, y: i32) {
 /// screen point (x, y). The battery's opens where that look's speaker menu does (the same
 /// program drew both: SYSTRAY.EXE, 2000's STOBJECT.DLL); the network's at the pointer.
 pub fn open_status_menu(bar: HWND, network: bool, x: i32, y: i32) {
-    let Some(era) = with_app(|app| app.era) else {
+    let Some((era, style)) = with_app(|app| (app.era, app.bar_style)) else {
         return;
     };
+    if network && style == bevel_core::theme::BarStyle::Seven {
+        open_root(bar, Kind::SevenNetwork, bevel_core::status::seven_network_menu(), MenuStyle::Popup, At::Point(x, y));
+        return;
+    }
     let keys = era.always_shows_keys();
     if network {
         open_root(bar, Kind::Network, bevel_core::status::network_menu(era, keys), MenuStyle::Popup, At::Point(x, y));
@@ -772,11 +803,11 @@ fn submenu_of(level: usize, index: usize) -> Option<(Kind, Menu, MenuStyle)> {
             return None;
         }
         let want = match &parent.kind {
-            Kind::BarMenu(clock, newer) if bar_menu::entry_for(app.era, *clock, *newer, index) == Some(BarEntry::Bevel95) => {
+            Kind::BarMenu(clock, newer, seven) if bar_menu::entry_in(app.era, *clock, *newer, *seven, index) == Some(BarEntry::Bevel95) => {
                 let own = bar_menu::Own { desktop: app.desktop, desktop_key: crate::bar::desktop_key(), find_key: app.windows_key == bevel_core::config::WindowsKey::Find };
                 Want::Ready(Kind::BarOwn(own), bar_menu::own_menu_in(own, app.bar_style), MenuStyle::Popup)
             }
-            Kind::BarMenu(clock, newer) if bar_menu::entry_for(app.era, *clock, *newer, index) == Some(BarEntry::Toolbars) => {
+            Kind::BarMenu(clock, newer, seven) if bar_menu::entry_in(app.era, *clock, *newer, *seven, index) == Some(BarEntry::Toolbars) => {
                 Want::Ready(Kind::Toolbars, bar_menu::toolbars_menu_in(app.quick_launch_on(), app.bar_style), MenuStyle::Popup)
             }
             Kind::Band if bevel_core::quick_launch::band_entry(app.era, index) == Some(bevel_core::quick_launch::BandEntry::Toolbars) => {
@@ -1367,6 +1398,8 @@ enum Action {
     Target(start::Target),
     /// An entry of the speaker's menu, by its index.
     Speaker(usize),
+    /// An entry of Windows 7's speaker menu.
+    SevenSpeaker(volume::SevenSpeaker),
     /// A desktop command, and the ticket of the icons it acts on (0: none).
     Desktop(bevel_core::desktop::DesktopCommand, u32),
     /// An entry of the menu on a Quick Launch icon, and the icon.
@@ -1399,7 +1432,7 @@ fn choose(level: usize, index: usize) {
     let action = match kind {
         Kind::BarMenu(..) | Kind::BarOwn(_) => {
             let entry = match kind {
-                Kind::BarMenu(clock, newer) => bar_menu::entry_for(era, clock, newer, index),
+                Kind::BarMenu(clock, newer, seven) => bar_menu::entry_in(era, clock, newer, seven, index),
                 Kind::BarOwn(own) => bar_menu::own_entry(own, index),
                 _ => None,
             };
@@ -1554,10 +1587,27 @@ fn choose(level: usize, index: usize) {
             None => return,
         },
         Kind::Speaker => Action::Speaker(index),
+        Kind::SevenSpeaker => match volume::seven_speaker_entry(index) {
+            Some(entry) => Action::SevenSpeaker(entry),
+            None => return,
+        },
+        Kind::SevenNetwork => match bevel_core::status::seven_network_command(index) {
+            Some(bevel_core::status::NetworkCommand::Troubleshoot) => Action::Open(crate::status::TROUBLESHOOT.to_string()),
+            Some(_) => Action::Open(crate::status::SHARING_CENTER.to_string()),
+            None => return,
+        },
+        Kind::SevenOrb => match bar_menu::seven_orb_entry(index) {
+            Some(command) => Action::BarCommand(command, false),
+            None => return,
+        },
+        Kind::SevenShowDesktop => match bar_menu::seven_show_desktop_entry(index) {
+            Some(command) => Action::BarCommand(command, false),
+            None => return,
+        },
         Kind::Network => match bevel_core::status::network_command(era, index) {
             Some(bevel_core::status::NetworkCommand::Status) => Action::Open(crate::status::NETWORK_STATUS.to_string()),
             Some(bevel_core::status::NetworkCommand::Connections) => Action::Open(crate::status::connections()),
-            None => return,
+            _ => return,
         },
         Kind::Power => {
             Action::Open(if index == 0 { crate::status::power_options() } else { crate::status::POWER_METER.to_string() })
@@ -1698,6 +1748,14 @@ fn choose(level: usize, index: usize) {
                 crate::volume_popup::open_mixer();
             } else {
                 crate::volume_popup::open_sound_settings();
+            }
+            destroy(menus);
+        }
+        Action::SevenSpeaker(entry) => {
+            let menus = vanish();
+            match entry {
+                volume::SevenSpeaker::Mixer => crate::volume_popup::open_mixer(),
+                volume::SevenSpeaker::Sound(page) => crate::volume_popup::open_sound_page(page),
             }
             destroy(menus);
         }

@@ -2089,6 +2089,11 @@ fn on_tray_arrow(x: i32, y: i32) -> bool {
     .unwrap_or(false)
 }
 
+/// Whether a point in the bar window is on the notification area (its icons, arrow and clock).
+fn on_well(x: i32, y: i32) -> bool {
+    with_app(|app| app.layout.as_ref().is_some_and(|l| l.well.contains(app.bar_scale().old(x), app.bar_scale().old(y)))).unwrap_or(false)
+}
+
 /// Whether a point in the bar window is on the clock.
 fn on_clock(x: i32, y: i32) -> bool {
     with_app(|app| {
@@ -4264,6 +4269,26 @@ fn run_command(bar: HWND, code: usize, shift: bool) {
             None => log("Quick Search: My Documents has no folder"),
         },
         BarCommand::AddRemovePrograms => crate::appwiz_window::open(),
+        BarCommand::Cascade | BarCommand::ShowStacked | BarCommand::ShowSideBySide => {
+            let how = match command {
+                BarCommand::Cascade => bevel_core::bar_menu::Arrange::Cascade,
+                BarCommand::ShowStacked => bevel_core::bar_menu::Arrange::Stacked,
+                _ => bevel_core::bar_menu::Arrange::SideBySide,
+            };
+            let windows: Vec<u64> = with_app(|app| app.groups.iter().flat_map(|g| g.windows.iter().copied()).collect()).unwrap_or_default();
+            window_list::arrange(&windows, how);
+        }
+        BarCommand::UndoArrange => window_list::undo_arrange(),
+        BarCommand::ShowDesktop => quick_launch::show_desktop(),
+        BarCommand::TaskManager => window_list::launch(&bevel_winkit::shell::system_program("Taskmgr.exe")),
+        // As the 7 box's "Customize..." line.
+        BarCommand::CustomizeIcons => {
+            properties_window::open_settings_on(bevel_core::properties::Page::OwnTaskbar);
+            crate::notify_window::open::<true>();
+        }
+        // (Windows 7's opened its Libraries)
+        BarCommand::OpenWindowsExplorer => window_list::launch("shell:Libraries"),
+        BarCommand::StartMenuProperties => properties_window::open_on(bevel_core::properties::Page::StartMenuPrograms),
         BarCommand::DesktopOn => set_desktop(true),
         BarCommand::DesktopOff => set_desktop(false),
         BarCommand::About => {
@@ -5342,9 +5367,20 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 popup::open_band_menu(bar, at.x, at.y);
                 return 0;
             }
+            // Windows 7's own menus on its orb and its Show desktop; its clock's menu anywhere on
+            // the notification area that is not an icon (the arrow, the gaps), as Windows 7 had it.
+            let seven = with_app(|app| app.bar_style == theme::BarStyle::Seven).unwrap_or(false);
+            if seven && on_start_button(x, y) {
+                popup::open_seven_menu(bar, true, at.x, at.y);
+                return 0;
+            }
+            if seven && matches!(seven_extra_at(x, y), Some(SevenExtra::ShowDesktop)) {
+                popup::open_seven_menu(bar, false, at.x, at.y);
+                return 0;
+            }
             match task_at(x, y) {
                 Some(index) => popup::open_task_menu(bar, index, at.x, at.y),
-                None => popup::open(bar, at.x, at.y, on_clock(x, y)),
+                None => popup::open(bar, at.x, at.y, on_clock(x, y) || (seven && on_well(x, y))),
             }
             return 0;
         }
