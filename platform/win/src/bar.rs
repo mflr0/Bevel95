@@ -3116,6 +3116,10 @@ fn motion_step(bar: HWND) {
 /// screen; the bar's picture is made whole at 1x, which is quick).
 fn invalidate_tasks(bar: HWND) {
     let area = with_app(|app| {
+        // Windows 7's slots: the pinned ones slide too, which `tasks` does not hold.
+        if app.bar_style == theme::BarStyle::Seven {
+            return None;
+        }
         let layout = app.layout.as_ref()?;
         let (first, last) = (layout.tasks.first()?, layout.tasks.last()?);
         let d = app.bar_scale().dirty(Rect::new(first.x, 0, last.right() - first.x, app.bar_rows()));
