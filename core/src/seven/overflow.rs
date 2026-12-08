@@ -19,8 +19,12 @@
 //! as they are, the frame one pixel (Windows 7's rule for its lines; no capture of the box above
 //! 100%: PROVISIONAL). More icons: as many columns as the square root rounded up, then rows
 //! (PROVISIONAL: the capture holds two).
+//!
+//! Under the pointer an icon's whole cell has the box the bar's icons have (TrayNotify::Toolbar,
+//! picture 1061, fading in and out in four steps; pressed, its pressed state): measured exact on
+//! Windows 7 at 150%, over the white face.
 
-use super::Dpi;
+use super::{Dpi, Press};
 use crate::fb::{Framebuffer, Icon, Rect};
 
 /// How many of the other programs' icons stay on the bar, first come first: none, as on a fresh
@@ -142,9 +146,10 @@ pub fn icon_at(l: &BoxLayout, x: i32, y: i32) -> Option<usize> {
     l.cells.iter().position(|c| c.contains(x, y))
 }
 
-/// Paints the box into `fb` (at least `l.width` x `l.height`): the frame, the face, each icon at the
+/// Paints the box into `fb` (at least `l.width` x `l.height`): the frame, the face, each icon's
+/// cell in its state (`boxes`, in the icons' order, as `SevenBar::tray_boxes`), each icon at the
 /// scale's size (a picture of another size shrunk or enlarged by averaging, as on the bar).
-pub fn paint(fb: &mut Framebuffer, l: &BoxLayout, icons: &[Option<Icon>]) {
+pub fn paint(fb: &mut Framebuffer, l: &BoxLayout, icons: &[Option<Icon>], boxes: &[(Press, u8)]) {
     fb.fill(Rect::new(0, 0, l.width, l.height), FACE);
     fb.fill(l.band, BAND);
     for (k, &c) in BAND_FADE.iter().enumerate() {
@@ -154,6 +159,9 @@ pub fn paint(fb: &mut Framebuffer, l: &BoxLayout, icons: &[Option<Icon>]) {
     let font = crate::text::segoe(l.letters_px, false);
     font.draw(fb, l.customize_at.0, l.customize_at.1, CUSTOMIZE, LINK);
     fb.frame(Rect::new(0, 0, l.width, l.height), FRAME, FRAME);
+    for (&(press, lit), &cell) in boxes.iter().zip(&l.cells) {
+        super::lay_box(fb, super::TRAY_BOX_PIC, 31, press, lit, cell, 1);
+    }
     for (icon, r) in icons.iter().zip(&l.icons) {
         let Some(icon) = icon else { continue };
         let pic = if (icon.width, icon.height) == (r.w, r.h) { icon.clone() } else { icon.downscaled(r.w) };
@@ -195,7 +203,7 @@ mod tests {
         assert_eq!(l.icons, [Rect::new(24, 16, 16, 16), Rect::new(56, 16, 16, 16)]);
         assert_eq!(l.cells[1], Rect::new(48, 8, 32, 32));
         let mut fb = Framebuffer::new(l.width, l.height, 0);
-        paint(&mut fb, &l, &[None, None]);
+        paint(&mut fb, &l, &[None, None], &[]);
         let ink = |x: i32, y: i32| fb.get(x, y) != BAND;
         let band = (64..73).flat_map(|y| (2..97).map(move |x| (x, y)));
         assert_eq!(band.clone().filter(|&(x, y)| ink(x, y)).map(|(x, _)| x).min(), Some(17), "the link's ink from column 17");
@@ -228,7 +236,7 @@ mod tests {
         let l = layout(Dpi::P150, 1);
         let mut fb = Framebuffer::new(l.width, l.height, 0);
         let red = Icon { width: 16, height: 16, pixels: vec![0xFFFF_0000; 256] };
-        paint(&mut fb, &l, &[Some(red)]);
+        paint(&mut fb, &l, &[Some(red)], &[]);
         assert_eq!(fb.get(0, 0), FRAME);
         assert_eq!(fb.get(l.width - 1, l.height - 1), FRAME);
         assert_eq!(fb.get(1, 1), FACE);
@@ -237,5 +245,18 @@ mod tests {
         assert_eq!(fb.get(r.x, r.y), 0xFFFF_0000);
         assert_eq!(fb.get(r.right() - 1, r.bottom() - 1), 0xFFFF_0000);
         assert_eq!(fb.get(r.right(), r.bottom()), FACE);
+    }
+
+    /// Under the pointer an icon's whole cell has the bar's box, as Windows 7 paints it at 150%
+    /// (pixels from the capture of 2026-12-08: the side line, the glow at the bottom).
+    #[test]
+    fn the_cell_under_the_pointer_lights() {
+        let l = layout(Dpi::P150, 1);
+        let mut fb = Framebuffer::new(l.width, l.height, 0);
+        paint(&mut fb, &l, &[None], &[(Press::Hot, 255)]);
+        let c = l.cells[0];
+        assert_eq!((c.w, c.h), (48, 48));
+        let at = |x, y| fb.get(c.x + x, c.y + y);
+        assert_eq!([at(0, 20), at(1, 20), at(10, 40), at(24, 46), at(24, 47)], [0xFFB7_B7B7, 0xFFF8_F8F8, FACE, 0xFFC7_E3FF, 0xFFC9_E3FF]);
     }
 }

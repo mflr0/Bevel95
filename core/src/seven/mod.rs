@@ -25,9 +25,9 @@
 //! bar (Windows draws it 7 rows above the bar in a window of its own; Bevel95's bar paints only
 //! inside the bar), a bar with no notification icons (the arrow's place is a guess), the clock's
 //! letters (plain Tahoma 8 pt standing in for Windows 7's smoothed Segoe UI 9 pt), the clock's width
-//! (given by the caller), the boxes under a notification icon and the clock at scales other than
-//! 100%, the clock's box turning from under the pointer to pressed at once (Windows 7 fades it in
-//! about 150 ms).
+//! (given by the caller), the boxes under a notification icon and the clock at 175% and above
+//! (measured at 100% and 150%), the clock's box turning from under the pointer to pressed at once
+//! (Windows 7 fades it in about 150 ms).
 //!
 //! The Start menu is in [`menu`].
 
@@ -761,17 +761,16 @@ fn lay_stretched(fb: &mut Framebuffer, pic: ArtPic, w: i32, state: i32, x: i32, 
 }
 
 /// Lays state `press` of a notification box picture `w` wide (TrayNotify's: 3 states of 29 rows,
-/// sizing margins 2, 2, 14, 14), `lit` of 255 of it, at column `x`, `dw` wide, from row 2 to row
-/// `h` - 1; normal is empty.
-#[allow(clippy::too_many_arguments)]
-fn lay_box(fb: &mut Framebuffer, pic: ArtPic, w: i32, press: Press, lit: u8, x: i32, dw: i32, h: i32, t: i32) {
+/// sizing margins 2, 2, 14, 14, kept as they are at every scale: measured at 150%), `lit` of 255
+/// of it, stretched over `at`; normal is empty.
+fn lay_box(fb: &mut Framebuffer, pic: ArtPic, w: i32, press: Press, lit: u8, at: Rect, t: i32) {
     if press == Press::Normal {
         return;
     }
-    for y in 2..h {
-        let sy = press.index() * 29 + stretch_index(y - 2, h - 2, 29, 14, 14);
-        for dx in 0..dw {
-            fb.over_premultiplied(x + dx, y, mix(0, px(pic.bytes(), w, stretch_thick(dx, dw, w, 2, 2, t), sy), lit));
+    for y in 0..at.h {
+        let sy = press.index() * 29 + stretch_index(y, at.h, 29, 14, 14);
+        for x in 0..at.w {
+            fb.over_premultiplied(at.x + x, at.y + y, mix(0, px(pic.bytes(), w, stretch_thick(x, at.w, w, 2, 2, t), sy), lit));
         }
     }
 }
@@ -1017,11 +1016,13 @@ pub fn paint(fb: &mut Framebuffer, bar: &SevenBar, l: &Layout, font: &Font) {
     }
     // Under the pointer each notification icon and the clock has the theme's box, under the icon
     // and the letters: as wide as the icon's step (the icon in its middle) and as the clock's
-    // space, from row 2 to the bottom (measured exact at 100%; PROVISIONAL at other scales).
+    // space, from a row of 2 a 100% (rounded down) to the bottom (measured exact at 100% and 150%,
+    // as at 125%; PROVISIONAL above).
+    let top = l.dpi.quarters() / 2;
     for (&(press, lit), r) in bar.tray_boxes.iter().zip(&l.tray_icons) {
-        lay_box(fb, TRAY_BOX_PIC, 31, press, lit, r.x - r.w / 4, r.w * 3 / 2, h, l.thick);
+        lay_box(fb, TRAY_BOX_PIC, 31, press, lit, Rect::new(r.x - r.w / 4, top, r.w * 3 / 2, h - top), l.thick);
     }
-    lay_box(fb, CLOCK_BOX_PIC, 55, bar.clock_box, 255, l.clock.0, l.clock.1 - l.clock.0 + 1, h, l.thick);
+    lay_box(fb, CLOCK_BOX_PIC, 55, bar.clock_box, 255, Rect::new(l.clock.0, top, l.clock.1 - l.clock.0 + 1, h - top), l.thick);
     // Each notification icon at the scale's size (16, 20, 24, 28, 32: Windows 7's own, scales.md),
     // from the program's own picture (handed at its own size: shrunk by averaging; a 16 enlarged
     // the same way, area by area, never nearest; brief 120, the owner's tiny icons at 1.5).
@@ -1224,6 +1225,27 @@ mod tests {
                 let drawn = (0..l.height).flat_map(|y| (0..1024).map(move |x| (x, y))).filter(|&(x, y)| fb.get(x, y) & 0xFF_FFFF == 0x20_6040).count();
                 assert_eq!(drawn as i32, want * want, "{q} quarters, a {given} picture");
             }
+        }
+    }
+
+    /// A notification icon's box under the pointer stands from row 2 at 100% and row 3 at 150%
+    /// (its picture's first two rows are empty, so it shows from rows 4 and 5), the icon's step
+    /// wide with the icon in its middle (measured on Windows 7 at both, 2026-12-08).
+    #[test]
+    fn the_notification_box_takes_the_scales_place() {
+        for (dpi, first_row, step) in [(Dpi::P100, 4, 24), (Dpi::P150, 5, 36)] {
+            let l = layout_at(dpi, 1024, 0, 1, 70);
+            let bar = SevenBar { tray_icons: vec![Icon { width: 16, height: 16, pixels: vec![0; 256] }], clock_space: 70, ..SevenBar::default() };
+            let painted = |boxes: Vec<(Press, u8)>| {
+                let mut fb = Framebuffer::new(1024, l.height, 0xFF00_0000);
+                paint(&mut fb, &SevenBar { tray_boxes: boxes, ..bar.clone() }, &l, dpi.letters(false));
+                fb
+            };
+            let (off, on) = (painted(vec![]), painted(vec![(Press::Hot, 255)]));
+            let changed: Vec<(i32, i32)> = (0..l.height).flat_map(|y| (0..1024).map(move |x| (x, y))).filter(|&(x, y)| off.get(x, y) != on.get(x, y)).collect();
+            let r = l.tray_icons[0];
+            assert_eq!(changed.iter().map(|p| p.1).min(), Some(first_row), "{dpi:?}");
+            assert_eq!((changed.iter().map(|p| p.0).min(), changed.iter().map(|p| p.0).max()), (Some(r.x - r.w / 4), Some(r.x - r.w / 4 + step - 1)), "{dpi:?}");
         }
     }
 

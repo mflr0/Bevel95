@@ -13,8 +13,10 @@
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use bevel_core::fb::{Framebuffer, Icon, Rect};
+use bevel_core::paint::PointerPart;
 use bevel_core::scale::Scale;
 use bevel_core::seven::overflow::{self, BoxLayout};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -23,10 +25,10 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetForegroundWindow, HWND_TOPMOST, IsWindow, SW_SHOW,
-    SWP_NOACTIVATE, SetForegroundWindow, SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetForegroundWindow, HWND_TOPMOST, IsWindow, KillTimer,
+    SW_SHOW, SWP_NOACTIVATE, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::bar::BAR_HWND;
@@ -54,7 +56,15 @@ struct Open {
     /// The icon under the pointer, and whether WM_MOUSELEAVE is armed.
     hover: Option<Key>,
     tracking: bool,
+    /// The cells lighting up or going out (as the bar's icons: `seven_bar::step_glow`, each
+    /// `PointerPart::TrayIcon` of its place in the box), and when they last moved.
+    glow: Vec<(PointerPart, f32, i32)>,
+    glow_at: Instant,
 }
+
+/// The box's fade timer, and its tick (the bar's).
+const GLOW: usize = 1;
+const MOTION_MS: u32 = 15;
 
 thread_local! {
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
@@ -110,7 +120,7 @@ pub fn open(owner: HWND) {
         log_win32("CreateWindowExW(hidden icons)");
         return;
     }
-    OPEN.with(|cell| *cell.borrow_mut() = Some(Open { hwnd, keys, icons, layout, factor, rect, previous, pressed: None, hover: None, tracking: false }));
+    OPEN.with(|cell| *cell.borrow_mut() = Some(Open { hwnd, keys, icons, layout, factor, rect, previous, pressed: None, hover: None, tracking: false, glow: Vec::new(), glow_at: Instant::now() }));
     // SAFETY: our own windows.
     unsafe {
         ShowWindow(hwnd, SW_SHOW);
@@ -291,10 +301,38 @@ fn mouse_move(hwnd: HWND, x: i32, y: i32) {
         unsafe { TrackMouseEvent(&mut track) };
     }
     let key = key_at(x, y);
-    with_open(|o| o.hover = key);
+    if with_open(|o| std::mem::replace(&mut o.hover, key) != key).unwrap_or(false) {
+        glow_step(hwnd, true);
+    }
     // Each move over an icon is told to its program, the coming and going too, and the tooltip
     // follows: as on the bar.
     crate::bar::box_hover(key);
+}
+
+/// The part of the icon under the pointer (its place in the box), as the bar's.
+fn hover_part(o: &Open) -> Option<PointerPart> {
+    o.hover.and_then(|k| o.keys.iter().position(|&x| x == k)).map(PointerPart::TrayIcon)
+}
+
+/// Moves the cells' fades on (`started`: the pointer just came or went) and repaints; the timer
+/// runs while one still moves.
+fn glow_step(hwnd: HWND, started: bool) {
+    let moving = with_open(|o| {
+        let ms = if started { 0.0 } else { o.glow_at.elapsed().as_secs_f32() * 1000.0 };
+        o.glow_at = Instant::now();
+        let pointer = hover_part(o).map(|p| (p, 0));
+        bevel_core::seven_bar::step_glow(&mut o.glow, pointer, ms)
+    })
+    .unwrap_or(false);
+    // SAFETY: our own window and timer (setting it again only restarts its count).
+    unsafe {
+        if moving {
+            SetTimer(hwnd, GLOW, MOTION_MS, None);
+        } else {
+            KillTimer(hwnd, GLOW);
+        }
+        InvalidateRect(hwnd, null(), 0);
+    }
 }
 
 fn paint(hwnd: HWND) {
@@ -303,7 +341,10 @@ fn paint(hwnd: HWND) {
     let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
     with_open(|o| {
         let mut fb = Framebuffer::new(o.layout.width, o.layout.height, 0);
-        overflow::paint(&mut fb, &o.layout, &o.icons);
+        // A cell held with the left button shows pressed while the pointer is on it.
+        let down = o.pressed.is_some_and(|(k, b)| b == Button::Left && o.hover == Some(k));
+        let boxes = bevel_core::seven_bar::tray_boxes(o.keys.len(), hover_part(o), down, &o.glow);
+        overflow::paint(&mut fb, &o.layout, &o.icons, &boxes);
         let big = o.factor.enlarge(&fb);
         blit(hdc, &big, big.width);
     });
@@ -335,8 +376,13 @@ pub unsafe extern "system" fn box_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                 o.hover.take().is_some()
             });
             if left == Some(true) {
+                glow_step(hwnd, true);
                 crate::bar::box_hover(None);
             }
+            return 0;
+        }
+        WM_TIMER if wparam == GLOW => {
+            glow_step(hwnd, false);
             return 0;
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
@@ -344,6 +390,8 @@ pub unsafe extern "system" fn box_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             if let Some(b) = button {
                 press(x, y, b, cursor());
             }
+            // SAFETY: our own window (the cell shows pressed).
+            unsafe { InvalidateRect(hwnd, null(), 0) };
             return 0;
         }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
@@ -351,6 +399,8 @@ pub unsafe extern "system" fn box_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             if let Some(b) = button {
                 release(x, y, b, cursor());
             }
+            // SAFETY: as above.
+            unsafe { InvalidateRect(hwnd, null(), 0) };
             return 0;
         }
         WM_KEYDOWN if wparam as u16 == VK_ESCAPE => {
@@ -436,6 +486,8 @@ mod tests {
                 pressed: None,
                 hover: None,
                 tracking: false,
+                glow: Vec::new(),
+                glow_at: std::time::Instant::now(),
             })
         });
         let at = POINT { x: 860, y: 700 };

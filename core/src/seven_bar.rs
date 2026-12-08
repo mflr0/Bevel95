@@ -230,6 +230,22 @@ pub fn step_glow(glow: &mut Vec<(PointerPart, f32, i32)>, pointer: Option<(Point
     glow.iter().any(|&(part, lit, _)| if under == Some(part) { lit < 1.0 } else { lit > 0.0 })
 }
 
+/// The boxes of `n` notification icons (`SevenBar::tray_boxes`), the pointer on `pointer` (held
+/// down with `down`), lit as `glow` says (`step_glow`): the bar's and the box of hidden icons'.
+pub fn tray_boxes(n: usize, pointer: Option<PointerPart>, down: bool, glow: &[(PointerPart, f32, i32)]) -> Vec<(Press, u8)> {
+    (0..n)
+        .map(|i| {
+            let part = PointerPart::TrayIcon(i);
+            match (pointer == Some(part), down, glow.iter().find(|g| g.0 == part)) {
+                (true, true, _) => (Press::Pressed, 255),
+                (_, _, Some(g)) => (Press::Hot, ((g.1 * TRAY_STEPS).round() / TRAY_STEPS * 255.0) as u8),
+                (true, false, None) => (Press::Hot, 255),
+                _ => (Press::Normal, 255),
+            }
+        })
+        .collect()
+}
+
 /// The live picture a slot shows: a pinned program's own (also while it runs), else the task's.
 fn live_icon_of(s: &SlotOf) -> LiveIcon {
     match *s {
@@ -329,13 +345,7 @@ pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
         arrow_open: bar.tray_box_open,
         show_desktop: press(PointerPart::ShowDesktop),
         pages: if bar.scroll_pressed.is_some() { Press::Pressed } else { press(PointerPart::Pages) },
-        tray_boxes: (0..bar.tray.len())
-            .map(|i| match (press(PointerPart::TrayIcon(i)), glow_of(bar, PointerPart::TrayIcon(i))) {
-                (Press::Pressed, _) => (Press::Pressed, 255),
-                (_, Some((lit, _))) => (Press::Hot, ((lit * TRAY_STEPS).round() / TRAY_STEPS * 255.0) as u8),
-                (state, None) => (state, 255),
-            })
-            .collect(),
+        tray_boxes: tray_boxes(bar.tray.len(), bar.pointer, bar.pointer_down, &bar.glow),
         clock_box: press(PointerPart::Clock),
         time: bar.clock.clone(),
         date: bar.date.clone(),

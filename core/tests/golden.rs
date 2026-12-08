@@ -3323,7 +3323,7 @@ fn seven_box_scene(dpi: bevel_core::seven::Dpi) -> Framebuffer {
     screen.blit(&fb, 0, bar_top);
     let (x, y) = overflow::place(seven::overflow_centre(dpi, l.zone), bar_top, b.width, b.height, Rect::new(0, 0, width, screen.height));
     let mut boxed = Framebuffer::new(b.width, b.height, 0);
-    overflow::paint(&mut boxed, &b, &[Some(pic(&MAIL)), Some(pic(&DOCUMENT)), Some(pic(&FOLDER))]);
+    overflow::paint(&mut boxed, &b, &[Some(pic(&MAIL)), Some(pic(&DOCUMENT)), Some(pic(&FOLDER))], &[]);
     screen.blit(&boxed, x, y);
     screen
 }
