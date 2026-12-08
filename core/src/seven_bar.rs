@@ -189,38 +189,42 @@ pub fn start_due(last: Option<(&str, std::time::Instant)>, link: &str, now: std:
     !last.is_some_and(|(l, at)| l == link && now.saturating_duration_since(at) < wait)
 }
 
-/// The live picture a slot shows: a pinned program's own (also while it runs), else the task's.
-/// How long Windows 7's explorer.exe takes to light a part up under the pointer, and to put it
-/// out, in ms: the Start orb 300 each way, in even steps (filmed on Windows 7 SP1 at 125%, Aero
-/// and Windows 7 Basic alike, 2026-12-08). A part not listed changes at once (a pinned program
-/// not running does, in the same films).
-fn fade_ms(part: PointerPart) -> Option<f32> {
+/// How long Windows 7's explorer.exe takes to light a part up under the pointer (`rising`), and
+/// to put it out, in ms, in even steps: the Start orb 300 each way (filmed on Windows 7 SP1 at
+/// 125%, Aero and Windows 7 Basic alike, 2026-12-08), a running program's coloured light 200 up
+/// and 280 out (filmed at 100%, 2026-12-08; its frame turns at once). A part not listed changes
+/// at once (a pinned program not running does, in the same films).
+fn fade_ms(part: PointerPart, rising: bool) -> Option<f32> {
     match part {
         PointerPart::Start => Some(300.0),
+        PointerPart::Task(_) => Some(if rising { 200.0 } else { 280.0 }),
         _ => None,
     }
 }
 
-/// How lit `part` is while it fades (`Bar::glow`).
-fn glow_of(bar: &Bar, part: PointerPart) -> Option<f32> {
-    bar.glow.iter().find(|g| g.0 == part).map(|g| g.1)
+/// How lit `part` is while it fades, and the pointer's last column over it (`Bar::glow`).
+fn glow_of(bar: &Bar, part: PointerPart) -> Option<(f32, i32)> {
+    bar.glow.iter().find(|g| g.0 == part).map(|g| (g.1, g.2))
 }
 
-/// Moves each part's glow `ms` on (`Bar::glow`): toward 1 under the pointer, toward 0 elsewhere,
-/// at its fade's pace; a part gone out leaves the list. Whether any still moves (the caller
-/// paints again and steps on).
-pub fn step_glow(glow: &mut Vec<(PointerPart, f32)>, pointer: Option<PointerPart>, ms: f32) -> bool {
-    if let Some(p) = pointer.filter(|&p| fade_ms(p).is_some() && !glow.iter().any(|g| g.0 == p)) {
-        glow.push((p, 0.0));
+/// Moves each part's glow `ms` on (`Bar::glow`): toward 1 under the pointer (`pointer`, with its
+/// column), toward 0 elsewhere, at its fade's pace; a part gone out leaves the list. Whether any
+/// still moves (the caller paints again and steps on).
+pub fn step_glow(glow: &mut Vec<(PointerPart, f32, i32)>, pointer: Option<(PointerPart, i32)>, ms: f32) -> bool {
+    let under = pointer.map(|p| p.0);
+    if let Some((p, x)) = pointer.filter(|&(p, _)| fade_ms(p, true).is_some() && !glow.iter().any(|g| g.0 == p)) {
+        glow.push((p, 0.0, x));
     }
-    for (part, lit) in glow.iter_mut() {
-        let step = ms / fade_ms(*part).unwrap_or(ms.max(1.0));
-        *lit = if pointer == Some(*part) { (*lit + step).min(1.0) } else { (*lit - step).max(0.0) };
+    for (part, lit, _) in glow.iter_mut() {
+        let rising = under == Some(*part);
+        let step = ms / fade_ms(*part, rising).unwrap_or(ms.max(1.0));
+        *lit = if rising { (*lit + step).min(1.0) } else { (*lit - step).max(0.0) };
     }
-    glow.retain(|g| g.1 > 0.0 || pointer == Some(g.0));
-    glow.iter().any(|&(part, lit)| if pointer == Some(part) { lit < 1.0 } else { lit > 0.0 })
+    glow.retain(|g| g.1 > 0.0 || under == Some(g.0));
+    glow.iter().any(|&(part, lit, _)| if under == Some(part) { lit < 1.0 } else { lit > 0.0 })
 }
 
+/// The live picture a slot shows: a pinned program's own (also while it runs), else the task's.
 fn live_icon_of(s: &SlotOf) -> LiveIcon {
     match *s {
         SlotOf::Pinned(k, _) => LiveIcon::Pinned(k),
@@ -280,9 +284,15 @@ pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
                 SlotOf::Task(t) => task_icon(t),
             };
             let (hot, pressed) = at(part);
+            let light = task.and_then(|_| glow_of(bar, part)).filter(|g| g.0 > 0.0).map(|(lit, x)| seven::Light {
+                x,
+                colour: icon.as_ref().map_or(seven::HOT_DEFAULT, seven::hot_colour),
+                lit: (lit * 255.0).round() as u8,
+            });
             let mut slot = Slot::new(task.map_or(SlotKind::Pinned, kind_of), icon);
             slot.hot = hot;
             slot.pressed = pressed;
+            slot.light = light;
             if let Some(t) = task {
                 slot.windows = bar.task_windows.get(t).copied().unwrap_or(1);
                 slot.flashing = bar.tasks.get(t).is_some_and(|task| task.state == TaskState::Flashing);
@@ -299,7 +309,7 @@ pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
     let orb = match (bar.start_pressed, at(PointerPart::Start)) {
         (true, _) => Orb::MenuOpen,
         (false, (_, true)) => Orb::Pressed,
-        (false, (hot, false)) => match glow_of(bar, PointerPart::Start).unwrap_or(if hot { 1.0 } else { 0.0 }) {
+        (false, (hot, false)) => match glow_of(bar, PointerPart::Start).map_or(if hot { 1.0 } else { 0.0 }, |g| g.0) {
             lit if lit >= 1.0 => Orb::Hot,
             lit if lit <= 0.0 => Orb::Normal,
             lit => Orb::Glowing((lit * 255.0) as u8),
@@ -332,21 +342,54 @@ mod tests {
     }
 
     /// The orb lights up in 300 ms under the pointer and goes out in 300 once it left, from
-    /// wherever it was; a pinned program's button changes at once (the films of 2026-12-08).
+    /// wherever it was; a running program's light 200 up and 280 out; a pinned program's button
+    /// changes at once (the films of 2026-12-08).
     #[test]
     fn the_orb_fades_in_and_out_in_300_ms() {
+        let start = Some((PointerPart::Start, 10));
         let mut glow = Vec::new();
-        assert!(step_glow(&mut glow, Some(PointerPart::Start), 0.0));
-        assert!(step_glow(&mut glow, Some(PointerPart::Start), 150.0));
-        assert_eq!(glow, [(PointerPart::Start, 0.5)]);
-        assert!(!step_glow(&mut glow, Some(PointerPart::Start), 150.0));
-        assert_eq!(glow, [(PointerPart::Start, 1.0)]);
+        assert!(step_glow(&mut glow, start, 0.0));
+        assert!(step_glow(&mut glow, start, 150.0));
+        assert_eq!(glow, [(PointerPart::Start, 0.5, 10)]);
+        assert!(!step_glow(&mut glow, start, 150.0));
+        assert_eq!(glow, [(PointerPart::Start, 1.0, 10)]);
         assert!(step_glow(&mut glow, None, 225.0));
-        assert_eq!(glow, [(PointerPart::Start, 0.25)]);
+        assert_eq!(glow, [(PointerPart::Start, 0.25, 10)]);
         assert!(!step_glow(&mut glow, None, 100.0));
         assert!(glow.is_empty());
-        assert!(!step_glow(&mut glow, Some(PointerPart::Pinned(0)), 15.0));
+        assert!(!step_glow(&mut glow, Some((PointerPart::Pinned(0), 70)), 15.0));
         assert!(glow.is_empty());
+        let task = Some((PointerPart::Task(2), 90));
+        step_glow(&mut glow, task, 0.0);
+        assert!(!step_glow(&mut glow, task, 200.0));
+        assert_eq!(glow, [(PointerPart::Task(2), 1.0, 90)]);
+        assert!(step_glow(&mut glow, None, 140.0));
+        assert_eq!(glow, [(PointerPart::Task(2), 0.5, 90)]);
+    }
+
+    /// A running program's button under the pointer gets Windows 7's light in its picture's
+    /// colour, strongest at the pointer's column (and the pointer moved, the light with it).
+    #[test]
+    fn a_running_button_under_the_pointer_lights_in_its_colour() {
+        let regular = crate::text::Font::parse(include_str!("../tests/fixtures/tahoma-11px.font")).unwrap();
+        let bold = crate::text::Font::parse(include_str!("../tests/fixtures/tahoma-11px-bold.font")).unwrap();
+        let fonts = Fonts { regular: &regular, bold: &bold };
+        let red = Icon { width: 32, height: 32, pixels: vec![0xFFFF_0000; 1024] };
+        let plain = Bar { tasks: vec![task(TaskState::Normal)], big_icons: vec![Some(red)], clock: "3:45 PM".into(), ..Bar::default() };
+        let r = bar_layout(&fonts, 800, &plain).tasks[0];
+        let painted = |glow: Vec<(PointerPart, f32, i32)>| {
+            let mut fb = Framebuffer::new(800, 40, 0);
+            paint_bar(&mut fb, &fonts, &Bar { pointer: Some(PointerPart::Task(0)), glow, ..plain.clone() });
+            fb
+        };
+        let (off, left, right) = (painted(vec![]), painted(vec![(PointerPart::Task(0), 1.0, r.x + 3)]), painted(vec![(PointerPart::Task(0), 1.0, r.x + 50)]));
+        let rgb = |fb: &Framebuffer, x: i32| [16, 8, 0].map(|s| (fb.get(r.x + x, 30) >> s) & 0xFF);
+        let (o, near, far) = (rgb(&off, 6), rgb(&left, 6), rgb(&right, 6));
+        assert!(near[0] > far[0] && far[0] > o[0] && far[2] < o[2], "red, most under the pointer: {o:?} {near:?} {far:?}");
+        assert!(near[2] > far[2], "and whiter there: {near:?} {far:?}");
+        // (the same distance on the other side; the bar under it is a shade different there)
+        let mirrored = rgb(&right, 53);
+        assert!(mirrored.iter().zip(near).all(|(a, b)| a.abs_diff(b) <= 3), "the light follows the pointer: {mirrored:?} {near:?}");
     }
 
     /// Which slot a window gets: pinned and running in the pinned place, several windows of one

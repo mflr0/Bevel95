@@ -16,8 +16,11 @@
 //! ([`slot_widths`], [`layout_paged`]). At 125%, 150% and 200% ([`Dpi`], [`layout_at`]) the bar is
 //! laid out and painted in the screen's own pixels as Windows 7 drew those scales.
 //!
-//! PROVISIONAL: the coloured light Windows 7 draws in code from the icon's colours over a running
-//! button under the pointer (left out: its rule is not known), the flashing button's rate (the
+//! A running program's button under the pointer has Windows 7's coloured light ([`Light`], its
+//! "colour hot-track"), measured on the Reference VM at 100%.
+//!
+//! PROVISIONAL: the coloured light at scales other than 100% (the 100% light stretched), the
+//! flashing button's rate (the
 //! theme's orange picture is exact, Windows was never seen flashing), the orb's overhang above the
 //! bar (Windows draws it 7 rows above the bar in a window of its own; Bevel95's bar paints only
 //! inside the bar), a bar with no notification icons (the arrow's place is a guess), the clock's
@@ -330,12 +333,58 @@ pub struct Slot {
     pub pressed: bool,
     /// The half of its flashing that shows the orange button (the theme's state 7).
     pub flashing: bool,
+    /// Windows 7's coloured light over a running program's button under the pointer.
+    pub light: Option<Light>,
+}
+
+/// Windows 7's light over a running program's button under the pointer (its "colour hot-track"):
+/// the colour of the program's picture ([`hot_colour`]), strongest along the button's rim and
+/// under the pointer, whitest at the bottom under the pointer. Explorer draws it in code: here it
+/// is the light measured on the Reference VM at 100% (bevel-art `seven/hot-light`), laid under
+/// the button's frame. Only the light fades in and out (`lit`); the frame turns at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Light {
+    /// The pointer's column in the bar (the light's middle is 2 columns to its right at 100%).
+    pub x: i32,
+    /// Its colour, 0xRRGGBB.
+    pub colour: u32,
+    /// How lit, 0 to 255 (measured: 200 ms to light up, 280 ms to go out, both even).
+    pub lit: u8,
+}
+
+/// Windows' light blue for a picture with no colour of its own (black, grey, white, see-through).
+pub const HOT_DEFAULT: u32 = 0x33C1FF;
+
+/// The colour Windows 7 lights a program's button with, from its picture (measured on the
+/// Reference VM with test pictures): only opaque pixels whose channels are at least 49 apart
+/// count; they are grouped by the top two bits of each channel, and the group with the most
+/// pixels (the first in red, green, blue order on a tie) gives its average. None: `HOT_DEFAULT`.
+pub fn hot_colour(icon: &Icon) -> u32 {
+    let mut groups = [(0u32, [0u32; 3]); 64];
+    for &p in &icon.pixels {
+        let (a, c) = (p >> 24, [(p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF]);
+        let (hi, lo) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+        if a < 255 || hi - lo < 49 {
+            continue;
+        }
+        let group = &mut groups[((c[0] >> 6) << 4 | (c[1] >> 6) << 2 | c[2] >> 6) as usize];
+        group.0 += 1;
+        for i in 0..3 {
+            group.1[i] += c[i];
+        }
+    }
+    let best = groups.iter().fold(&(0, [0; 3]), |best, g| if g.0 > best.0 { g } else { best });
+    if best.0 == 0 {
+        return HOT_DEFAULT;
+    }
+    let avg = |i: usize| (best.1[i] + best.0 / 2) / best.0;
+    avg(0) << 16 | avg(1) << 8 | avg(2)
 }
 
 impl Slot {
     /// A slot of `kind` with its picture: one window, not under the pointer.
     pub fn new(kind: SlotKind, icon: Option<Icon>) -> Slot {
-        Slot { kind, icon, windows: 1, hot: false, pressed: false, flashing: false }
+        Slot { kind, icon, windows: 1, hot: false, pressed: false, flashing: false, light: None }
     }
 
     /// The task button picture's state (1014: 1 running, 2 under the pointer, 3 pressed, 4 in
@@ -621,6 +670,10 @@ const AERO_SHOW_PIC: ArtPic = crate::art::pic_exactly::<{ 15 * 120 * 4 }>("seven
 const ORB_100_PIC: ArtPic = crate::art::pic_exactly::<{ 54 * 162 * 4 }>("seven/orb-100-pm", Look::Win7);
 const ARROW_96_PIC: ArtPic = crate::art::pic_exactly::<{ 21 * 60 * 4 }>("seven/tray-arrow-96-pm", Look::Win7);
 const ARROW_OPEN_96_PIC: ArtPic = crate::art::pic_exactly::<{ 21 * 60 * 4 }>("seven/tray-arrow-open-96-pm", Look::Win7);
+// Windows 7's light over a button under the pointer (`Light`), measured: 121 x 80 cells of two
+// bytes (the colour's share, the white's share plus 64, of 255), rows 0..39 the button's inside,
+// 40..79 its 2-pixel rim, column 60 + k for a pixel k to the right of the light's middle.
+const LIGHT_PIC: ArtPic = crate::art::pic_exactly::<{ 121 * 80 * 2 }>("seven/hot-light", Look::Win7);
 
 /// Pixel (x, y) of an RGBA picture `w` wide, as 0xAARRGGBB.
 fn px(rgba: impl AsRef<[u8]>, w: i32, x: i32, y: i32) -> u32 {
@@ -703,9 +756,42 @@ fn draw_centred(fb: &mut Framebuffer, icon: &Icon, x: i32, y: i32, side: i32) {
     fb.draw_icon(icon, x + (side - icon.width) / 2, y + (side - icon.height) / 2);
 }
 
-/// Paints a program slot in `r` (its frame, a stack's edge, its picture).
+/// Lays `light` over a button `w` wide and `h` high at column `x0` (under its frame): the light
+/// measured at 100%, its distances and middle rows stretched at other scales.
+fn paint_light(fb: &mut Framebuffer, dpi: Dpi, light: Light, x0: i32, w: i32, h: i32) {
+    let table = LIGHT_PIC.bytes();
+    let q = dpi.quarters();
+    let middle = light.x - x0 + 2 * q / 4;
+    let lit = i32::from(light.lit);
+    let colour = [(light.colour >> 16) & 0xFF, (light.colour >> 8) & 0xFF, light.colour & 0xFF].map(|c| c as i32);
+    for y in 1..h - 1 {
+        // Rows 1, 2 and the last two are the rim's, as measured; the rows between are stretched.
+        let sy = if y < 3 { y } else if y >= h - 3 { 40 - (h - y) } else { 3 + (y - 3) * 33 / (h - 7).max(1) };
+        for x in 1..w - 1 {
+            if (x == 1 || x == w - 2) && (y == 1 || y == h - 2) {
+                continue;
+            }
+            let rim = x < 3 || x >= w - 3 || y < 3 || y >= h - 3;
+            let k = ((x - middle) * 4 / q).clamp(-60, 60);
+            let i = ((if rim { 40 + sy } else { sy }) * 121 + 60 + k) as usize * 2;
+            let tint = (i32::from(table[i]) * lit + 127) / 255;
+            let white = ((i32::from(table[i + 1]) - 64) * lit + 127).div_euclid(255);
+            let dst = fb.get(x0 + x, y);
+            let channel = |c: i32, shift: u32| {
+                let d = ((dst >> shift) & 0xFF) as i32;
+                ((d * (255 - tint - white) + c * tint + 255 * white + 127) / 255).clamp(0, 255) as u32
+            };
+            fb.set(x0 + x, y, 0xFF00_0000 | channel(colour[0], 16) << 16 | channel(colour[1], 8) << 8 | channel(colour[2], 0));
+        }
+    }
+}
+
+/// Paints a program slot in `r` (its light, its frame, a stack's edge, its picture).
 fn paint_slot(fb: &mut Framebuffer, dpi: Dpi, slot: &Slot, r: Rect, t: i32) {
     let frame_w = frame_w(r.w, slot.windows);
+    if let Some(light) = slot.light {
+        paint_light(fb, dpi, light, r.x, frame_w, r.h);
+    }
     if let Some(state) = slot.frame_state() {
         lay_stretched(fb, BUTTON_PIC, SLOT_W, state, r.x, frame_w, r.h, t);
     }
@@ -1122,6 +1208,22 @@ mod tests {
         }
     }
 
+    /// The light's colour from a picture, as measured on the Reference VM: a plain colour as it is
+    /// (its channels at least 49 apart), grey and pixels not quite opaque left out (none left:
+    /// the light blue), the fullest group's average, the first group on a tie.
+    #[test]
+    fn the_light_takes_the_pictures_colour() {
+        let icon = |parts: &[(usize, u32)]| Icon { width: 32, height: 32, pixels: parts.iter().flat_map(|&(n, c)| std::iter::repeat_n(c, n)).collect() };
+        assert_eq!(hot_colour(&icon(&[(1024, 0xFFC8_6432)])), 0xC86432);
+        assert_eq!(hot_colour(&icon(&[(1024, 0xFF64_6495)])), 0x646495, "49 apart counts");
+        assert_eq!(hot_colour(&icon(&[(1024, 0xFF64_6494)])), HOT_DEFAULT, "48 apart does not");
+        assert_eq!(hot_colour(&icon(&[(1024, 0xFEFF_0000)])), HOT_DEFAULT, "nor a pixel not quite opaque");
+        assert_eq!(hot_colour(&icon(&[(256, 0xFFFF_0000), (768, 0xFF80_8080)])), 0xFF0000, "grey left out");
+        assert_eq!(hot_colour(&icon(&[(768, 0xFFFF_6464), (256, 0xFFFF_0000)])), 0xFF6464, "the fullest group");
+        assert_eq!(hot_colour(&icon(&[(512, 0xFFFF_0000), (512, 0xFF00_00FF)])), 0x0000FF, "a tie: the first group");
+        assert_eq!(hot_colour(&icon(&[(320, 0xFFFF_0000), (320, 0xFFFF_3C00), (384, 0xFFFF_003C)])), 0xFF1317, "one group's average");
+    }
+
     /// Brief 116: each slot's frame is the theme's task button in the state Windows 7 uses (1
     /// running, 2 under the pointer, 3 pressed, 4 in front, 5 and 6 in front under the pointer and
     /// pressed, 7 flashing); a pinned program not running has a frame only under the pointer and
@@ -1129,7 +1231,7 @@ mod tests {
     /// bar, lighter at the top): over the body a running slot's middle is the body lightened by it.
     #[test]
     fn slots_take_the_themes_states() {
-        let s = |kind, hot, pressed, flashing| Slot { kind, icon: None, windows: 1, hot, pressed, flashing }.frame_state();
+        let s = |kind, hot, pressed, flashing| Slot { kind, icon: None, windows: 1, hot, pressed, flashing, light: None }.frame_state();
         assert_eq!(s(SlotKind::Pinned, false, false, false), None);
         assert_eq!(s(SlotKind::Pinned, true, false, false), Some(9));
         assert_eq!(s(SlotKind::Pinned, true, true, false), Some(10));

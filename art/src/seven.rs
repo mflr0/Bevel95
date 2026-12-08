@@ -40,6 +40,15 @@ pub(crate) const ENTRIES: &[Entry] = &[
     // flashing, and the pinned program's (not running) normal, under the pointer and pressed (the
     // owner's captures: a pinned slot under the pointer is state 9, pressed 10); sizing margins 3.
     seven("seven/task-button-pm", include_bytes!("../assets/seven/task-button-pm.rgba")),
+    // 121x80 cells of 2 bytes: the light Windows 7 draws in code over a running program's button
+    // under the pointer (its "colour hot-track"), measured on the Reference VM (Windows 7
+    // Ultimate, Aero, 100%) from one-colour test pictures at every pointer column: for each pixel,
+    // the share of the picture's colour and the share of white plus 64 (both of 255; a white share
+    // below 0 darkens), the pixel then `bar * (255 - colour - white) + colour * c + 255 * white`
+    // under the frame. Rows 0..39 the button's inside, 40..79 its 2-pixel rim (the button's outer
+    // 1-pixel ring and corners get none); column 60 + k for a pixel k columns right of the light's
+    // middle, which is 2 columns right of the pointer.
+    seven("seven/hot-light", include_bytes!("../assets/seven/hot-light.bin")),
     // 8x120 premultiplied (TaskBand2 part 13, picture 1022): the stack's edge, 3 states of 40
     // (2: two windows, 3: three or more).
     seven("seven/stack-edge-pm", include_bytes!("../assets/seven/stack-edge-pm.rgba")),

@@ -555,8 +555,10 @@ pub struct App {
     /// the left button is held on it (their buttons have states under the pointer and pressed).
     pointer: Option<bevel_core::paint::PointerPart>,
     pointer_down: bool,
+    /// The pointer's last column over the bar, in the layout's pixels (7's light stands there).
+    pointer_x: i32,
     /// Under 7's style: the parts lighting up or going out (`Bar::glow`), and when they last moved.
-    glow: Vec<(bevel_core::paint::PointerPart, f32)>,
+    glow: Vec<(bevel_core::paint::PointerPart, f32, i32)>,
     glow_at: Instant,
     /// The notification icon a mouse button went down on (its release goes to it too).
     tray_pressed: Option<(tray::Key, tray::Button)>,
@@ -1181,6 +1183,7 @@ pub fn run() -> u32 {
             tip_showing: false,
             pointer: None,
             pointer_down: false,
+            pointer_x: 0,
             glow: Vec::new(),
             glow_at: Instant::now(),
             tray_pressed: None,
@@ -1985,7 +1988,7 @@ fn glow_step(bar: HWND, started: bool) {
         let ms = if started { 0.0 } else { app.glow_at.elapsed().as_secs_f32() * 1000.0 };
         app.glow_at = Instant::now();
         let seven = app.bar_style == bevel_core::theme::BarStyle::Seven;
-        let pointer = app.pointer.filter(|_| seven);
+        let pointer = app.pointer.filter(|_| seven).map(|p| (p, app.pointer_x));
         bevel_core::seven_bar::step_glow(&mut app.glow, pointer, ms)
     })
     .unwrap_or(false);
@@ -1999,6 +2002,23 @@ fn glow_step(bar: HWND, started: bool) {
         if !started {
             InvalidateRect(bar, null(), 0);
         }
+    }
+}
+
+/// The pointer moved over a running program's button under the 7 style: its light follows it
+/// (`Bar::glow`).
+fn follow_light(bar: HWND) {
+    let moved = with_app(|app| {
+        let x = app.pointer_x;
+        let under = app.pointer;
+        let g = app.glow.iter_mut().find(|g| Some(g.0) == under && matches!(g.0, bevel_core::paint::PointerPart::Task(_)))?;
+        (g.2 != x).then(|| g.2 = x)
+    })
+    .flatten()
+    .is_some();
+    if moved {
+        // SAFETY: our own window.
+        unsafe { InvalidateRect(bar, null(), 0) };
     }
 }
 
@@ -5119,7 +5139,9 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 return 0;
             }
             set_hover(bar, hover_at(x, y));
+            with_app(|app| app.pointer_x = app.bar_scale().old(x));
             set_pointer(bar, pointer_part_at(x, y));
+            follow_light(bar);
             // XP's opened notification area stays open while the pointer is over it (GitHub issue 13).
             with_app(|app| {
                 let (ox, oy) = (app.bar_scale().old(x), app.bar_scale().old(y));
