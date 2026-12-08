@@ -365,6 +365,12 @@ const TIP_HIDE: usize = 4;
 /// as they come besides (`tasks::Motion`; "Task buttons: grouping and dragging" in decisions.md).
 const MOTION: usize = 5;
 pub(crate) const MOTION_MS: u32 = 15;
+/// Aero's glass is read again at about a 60 Hz screen's pace while the screen behind the bar
+/// moves (a window dragged behind it, as Windows 7's DWM followed it), and rests on the tick once
+/// it stayed still for `GLASS_STILL` reads.
+const GLASS: usize = 6;
+const GLASS_MS: u32 = 15;
+const GLASS_STILL: u32 = 30;
 /// What the pointer rests on, for tooltips.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hover {
@@ -499,6 +505,13 @@ pub struct App {
     pub windows_display_settings: bool,
     /// Bevel95's own "Thicker lines at larger sizes" under the 7 style (`seven_thick_lines`).
     pub seven_thick_lines: bool,
+    /// The 7 style's Aero look (`seven_aero`), its colour (`seven_color`) and Enable transparency
+    /// (`seven_transparency`).
+    pub seven_aero: bool,
+    pub seven_color: bevel_core::seven::glass::Colorization,
+    pub seven_transparency: bool,
+    /// Aero's glass behind the bar, as last made.
+    backdrop: Option<crate::glass::Backdrop>,
     /// Windows XP above size 1 drawn from Bevel95's own 4x masters (`xp_drawn`; brief 121).
     pub xp_upscaled: bool,
     /// Quick Launch: whether it shows, its icons, the one under the pointer and the one held down.
@@ -648,6 +661,13 @@ impl App {
     /// whole picture one consistent enlargement), so 1.
     pub fn final_scale(&self) -> Scale {
         if self.seven_factor().quarters() > 4 { Scale::ONE } else { self.bar_scale() }
+    }
+
+    /// The bar is drawn over Aero's glass: the 7 style's Aero look.
+    /// shortcut: at sizes Windows 7 never had (the bar enlarged) it shows as Basic; upgrade by
+    /// blurring at the screen's size.
+    pub fn aero_glass(&self) -> bool {
+        self.bar_style == bevel_core::theme::BarStyle::Seven && self.seven_aero && self.bar_scale().quarters() == 4
     }
 
     /// The bar's height in its own (`bar_scale`) pixels.
@@ -1132,6 +1152,10 @@ pub fn run() -> u32 {
             battery_percent: settings.battery_percent,
             windows_display_settings: settings.windows_display_settings,
             seven_thick_lines: settings.seven_thick_lines,
+            seven_aero: settings.seven_aero,
+            seven_color: settings.seven_color,
+            seven_transparency: settings.seven_transparency,
+            backdrop: None,
             xp_upscaled: settings.xp_upscaled,
             ql: quick_launch::State::new(settings.quick_launch),
             shown_px: 0,
@@ -3352,6 +3376,29 @@ pub fn apply_properties(values: bevel_core::properties::Values) {
         // SAFETY: our own window.
         unsafe { InvalidateRect(bar, null(), 0) };
     }
+    // The 7 style's Aero look, its colour and transparency (2026-12-08): the bar is painted anew.
+    let (aero, color, clear) = (values.seven_aero, values.seven_color, values.seven_transparency);
+    let was = with_app(|app| {
+        let was = (app.seven_aero, app.seven_color, app.seven_transparency);
+        (app.seven_aero, app.seven_color, app.seven_transparency) = (aero, color, clear);
+        was
+    });
+    if let Some((was_aero, was_color, was_clear)) = was
+        && (was_aero, was_color, was_clear) != (aero, color, clear)
+    {
+        if was_aero != aero {
+            save_setting("seven_aero", if aero { "yes" } else { "no" });
+        }
+        if was_color != color {
+            save_setting("seven_color", &color.name().unwrap_or("sky").to_ascii_lowercase());
+        }
+        if was_clear != clear {
+            save_setting("seven_transparency", if clear { "yes" } else { "no" });
+        }
+        log(&format!("Windows 7: {}", if aero { "Aero" } else { "Basic" }));
+        // SAFETY: our own window.
+        unsafe { InvalidateRect(bar, null(), 0) };
+    }
     if with_app(|app| app.clock_offset != values.clock_offset).unwrap_or(false) {
         set_clock_offset(values.clock_offset);
     }
@@ -3439,6 +3486,27 @@ fn look_after_start(bar: HWND, second: bool) {
     }
 }
 
+/// Aero: the glass is made again once the screen behind the bar changed; then it is read every
+/// `GLASS_MS` until it stays still.
+fn glass_step(bar: HWND) {
+    static STILL: AtomicU32 = AtomicU32::new(0);
+    let changed = with_app(|app| {
+        let monitor = app.monitor;
+        app.aero_glass() && app.backdrop.as_mut().is_some_and(|b| crate::glass::changed(bar, b, &monitor))
+    })
+    .unwrap_or(false);
+    // SAFETY: our own window and timer.
+    unsafe {
+        if changed {
+            STILL.store(0, Ordering::SeqCst);
+            repaint();
+            SetTimer(bar, GLASS, GLASS_MS, None);
+        } else if STILL.fetch_add(1, Ordering::SeqCst) + 1 == GLASS_STILL {
+            KillTimer(bar, GLASS);
+        }
+    }
+}
+
 fn tick(bar: HWND) {
     // Bevel95's own window resources: logged every ten minutes, warned about past 2,000.
     bevel_winkit::log::watch_gui_resources();
@@ -3447,6 +3515,7 @@ fn tick(bar: HWND) {
     if with_app(|app| app.xp_tray_wake.is_some_and(|w| Instant::now() >= w) && std::mem::take(&mut app.xp_tray_wake).is_some()).unwrap_or(false) {
         repaint();
     }
+    glass_step(bar);
     let Some((ours, ending, monitor, dpi, clock_changed, ticks, last_front)) = with_app(|app| {
         let now = clock_text(app.clock_offset);
         let changed = now != app.clock;
@@ -3879,6 +3948,12 @@ fn paint_bar(bar: HWND) {
             state.seven_dpi = app.seven_native().unwrap_or_default();
             state.seven_thick = app.seven_thick_lines;
         }
+        state.seven_glass = if app.aero_glass() {
+            crate::glass::glass_for(bar, &app.placed, &app.monitor, app.seven_color, app.seven_transparency, &mut app.backdrop)
+        } else {
+            app.backdrop = None;
+            None
+        };
         if let Some((_, frames, _)) = app.motion_on.as_mut() {
             *frames += 1;
             let layout = paint::bar_layout(app.theme, &app.fonts(), width_1x, &state);
@@ -4719,6 +4794,10 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_TIMER if wparam == TICK => {
             tick(bar);
             show_settings_notice();
+            return 0;
+        }
+        WM_TIMER if wparam == GLASS => {
+            glass_step(bar);
             return 0;
         }
         WM_TIMER if wparam == SLIDE => {

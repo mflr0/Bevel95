@@ -64,6 +64,30 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/page-arrows", include_bytes!("../assets/seven/page-arrows.rgba")),
     // 15x120: Show desktop at the bar's right end, 40 rows each: normal, under the pointer, pressed.
     seven("seven/show-desktop", include_bytes!("../assets/seven/show-desktop.rgba")),
+    // Aero (the 7 style's glass, 2026-12-08), from Windows 7 Ultimate SP1's own files, the same
+    // build as the Reference PC's (its picture 1014 equals `task-button-pm` byte for byte):
+    // 1x3 premultiplied (TaskBar2Composited::TaskBar part 1, picture 845): the composited bar over
+    // the glass, its two top lines and its fill (sizing margins 0, 0, 2, 0).
+    seven("seven/aero-bar-845-pm", include_bytes!("../assets/seven/aero-bar-845-pm.rgba")),
+    // 79x3 premultiplied (TaskBand2Composited::TaskBand2 part 1, picture 1028): the composited
+    // band between the zones (sizing margins 39, 39, 2, 0).
+    seven("seven/aero-band-1028-pm", include_bytes!("../assets/seven/aero-band-1028-pm.rgba")),
+    // 15x120 premultiplied: Show desktop over the glass, 40 rows each: normal, under the pointer,
+    // pressed; solved from the captures over black and over white (each pixel's colour and
+    // see-through share; Windows draws it in code).
+    seven("seven/aero-show-desktop-pm", include_bytes!("../assets/seven/aero-show-desktop-pm.rgba")),
+    // 54x162 premultiplied (explorer.exe's bitmap 6805, the set whose 125..200% bitmaps are above):
+    // the orb at 100% over the glass, 3 states of 54 (normal, under the pointer, pressed), 7 rows
+    // above the bar (found over the captures).
+    seven("seven/orb-100-pm", include_bytes!("../assets/seven/orb-100-pm.rgba")),
+    // 21x60 premultiplied (TrayNotifyHoriz::Button 1062 and TrayNotifyHorizOpen::Button 1066, 96
+    // DPI): the hidden-icons arrow's button and its open box's, 3 states of 20.
+    seven("seven/tray-arrow-96-pm", include_bytes!("../assets/seven/tray-arrow-96-pm.rgba")),
+    seven("seven/tray-arrow-open-96-pm", include_bytes!("../assets/seven/tray-arrow-open-96-pm.rgba")),
+    // 802x604, two bytes a pixel (a grey, its alpha; not premultiplied): DWM's glass reflection,
+    // aero.msstyles' STREAM 971 (the DWM atlas, 1357x780) at DWMWindow part 40's rectangle
+    // (555, 0, 1357, 604); every pixel of it is a grey (red = green = blue), kept once.
+    seven("seven/glass-reflection", include_bytes!("../assets/seven/glass-reflection.ga")),
     // 20x342 premultiplied (StartPanelPriv part 6, picture 781): the Start menu's left part (its
     // frame, the white pane, the two columns between the panes), sizing margins 12, 6, 11, 0.
     seven("seven/menu-left-pm", include_bytes!("../assets/seven/menu-left-pm.rgba")),

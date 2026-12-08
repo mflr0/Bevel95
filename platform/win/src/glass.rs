@@ -1,0 +1,220 @@
+//! Aero's glass behind the bar (the 7 style's Aero look): the screen behind the bar, blurred and
+//! coloured as Windows 7's DWM did (`bevel_core::seven::glass`), its reflection over it.
+//!
+//! The screen is read through Windows' magnifier with the bar left out of the magnifier's own
+//! picture (`MagSetWindowFilterList`): the bar stays in screen captures, where it must, for a
+//! screen that reaches its person through one (a remote desktop's stream, a virtual machine's
+//! window); kept out of them the bar vanished there (the owner, 2026-12-08). The tick reads the
+//! screen again, and the glass is made again when it changed.
+//! shortcut: Bevel95's own windows by the bar (a tooltip, the Start menu) are blurred into its top
+//! rows, where Windows 7 left windows above the bar out; upgrade by leaving them out too.
+
+use std::cell::Cell;
+use std::ptr::{null, null_mut};
+use std::sync::Mutex;
+
+use bevel_core::fb::{Framebuffer, Rect};
+use bevel_core::seven::glass::{self, Colorization, REACH_X, REACH_Y};
+use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Graphics::Gdi::HRGN;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Magnification::{
+    MAGIMAGEHEADER, MW_FILTERMODE_EXCLUDE, MagInitialize, MagSetImageScalingCallback, MagSetWindowFilterList,
+    MagSetWindowSource, WC_MAGNIFIER,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetLayeredWindowAttributes, SetWindowPos,
+    WS_CHILD, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+};
+
+use crate::log::log;
+use crate::util::wide;
+
+/// The glass last made, and what it was made from.
+pub struct Backdrop {
+    bar: Rect,
+    color: Colorization,
+    /// The screen around the bar, the bar left out, as last read.
+    around: Framebuffer,
+    glass: Framebuffer,
+    /// False once `changed` read a new `around`: the glass is made again at the next paint.
+    fresh: bool,
+}
+
+fn rect(r: &RECT) -> Rect {
+    Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top)
+}
+
+/// The screen the blur reads around `bar`, kept on `monitor` (Windows repeats the edge pixels).
+fn reach(bar: Rect, monitor: Rect) -> Rect {
+    let (x, y) = ((bar.x - REACH_X).max(monitor.x), (bar.y - REACH_Y).max(monitor.y));
+    let (right, bottom) =
+        ((bar.right() + REACH_X).min(monitor.right()), (bar.bottom() + REACH_Y).min(monitor.bottom()));
+    Rect::new(x, y, right - x, bottom - y)
+}
+
+/// What the magnifier last showed (its callback runs inside `MagSetWindowSource`).
+static SHOWN: Mutex<Option<Framebuffer>> = Mutex::new(None);
+
+/// The magnifier's picture, kept as the screen's own pixels: 32-bit, blue first.
+unsafe extern "system" fn shown(
+    _: HWND,
+    src: *mut core::ffi::c_void,
+    head: MAGIMAGEHEADER,
+    _: *mut core::ffi::c_void,
+    _: MAGIMAGEHEADER,
+    _: RECT,
+    _: RECT,
+    _: HRGN,
+) -> windows_sys::core::BOOL {
+    let (w, h, stride) = (head.width as usize, head.height as usize, head.stride as usize);
+    if src.is_null() || stride < 4 * w || head.cbSize < stride * h {
+        return 0;
+    }
+    // SAFETY: the magnifier hands `cbSize` bytes of picture at `src` for the call.
+    let bytes = unsafe { std::slice::from_raw_parts(src.cast::<u8>(), head.cbSize) };
+    let mut fb = Framebuffer::new(w as i32, h as i32, 0);
+    for (y, row) in bytes.chunks_exact(stride).take(h).enumerate() {
+        for (x, p) in row.as_chunks::<4>().0.iter().take(w).enumerate() {
+            fb.set(x as i32, y as i32, 0xFF00_0000 | u32::from_le_bytes([p[0], p[1], p[2], 0]));
+        }
+    }
+    *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(fb);
+    1
+}
+
+thread_local! {
+    /// The magnifier (in a host window never shown) and the bar it leaves out; null until made.
+    static MAGNIFIER: Cell<(HWND, HWND)> = const { Cell::new((null_mut(), null_mut())) };
+}
+
+/// The screen's `r` without the window `bar`, read through Windows' magnifier. None: the
+/// magnifier could not be made or read (logged).
+fn behind(bar: HWND, r: Rect) -> Option<Framebuffer> {
+    let (mut mag, left_out) = MAGNIFIER.get();
+    if mag.is_null() {
+        // SAFETY: plain calls; the class names are valid null-terminated strings, the host is ours.
+        unsafe {
+            let stat = wide("Static");
+            let module = GetModuleHandleW(null());
+            let host = if MagInitialize() != 0 {
+                CreateWindowExW(
+                    WS_EX_LAYERED | WS_EX_TOOLWINDOW,
+                    stat.as_ptr(),
+                    null(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    null_mut(),
+                    null_mut(),
+                    module,
+                    null(),
+                )
+            } else {
+                null_mut()
+            };
+            if !host.is_null() {
+                SetLayeredWindowAttributes(host, 0, 255, LWA_ALPHA);
+                mag = CreateWindowExW(
+                    0,
+                    WC_MAGNIFIER,
+                    null(),
+                    WS_CHILD | WS_VISIBLE,
+                    0,
+                    0,
+                    0,
+                    0,
+                    host,
+                    null_mut(),
+                    module,
+                    null(),
+                );
+            }
+            if mag.is_null() || MagSetImageScalingCallback(mag, Some(shown)) == 0 {
+                log("Aero: Windows' magnifier could not be made; the bar is drawn as Basic");
+                return None;
+            }
+        }
+        MAGNIFIER.set((mag, null_mut()));
+    }
+    if left_out != bar {
+        let mut out = [bar];
+        // SAFETY: `mag` is our magnifier; `out` holds one window.
+        if unsafe { MagSetWindowFilterList(mag, MW_FILTERMODE_EXCLUDE, 1, out.as_mut_ptr()) } == 0 {
+            log("Aero: the magnifier would not leave the bar out");
+            return None;
+        }
+        MAGNIFIER.set((mag, bar));
+    }
+    let source = RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() };
+    // SAFETY: `mag` is our magnifier; its picture comes back through `shown`, within the call.
+    let read = unsafe {
+        SetWindowPos(mag, null_mut(), 0, 0, r.w, r.h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != 0
+            && MagSetWindowSource(mag, source) != 0
+    };
+    let fb = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).take();
+    fb.filter(|f| read && f.width == r.w && f.height == r.h)
+}
+
+/// The glass behind the bar window `hwnd` at `bar` on `monitor` (screen pixels), made again only
+/// when the bar moved, the colour changed or `changed` dropped it; with Enable transparency
+/// cleared (`clear` false) one opaque colour, nothing read. None: the screen could not be read,
+/// and the bar is drawn as Basic.
+pub fn glass_for(
+    hwnd: HWND,
+    bar: &RECT,
+    monitor: &RECT,
+    color: Colorization,
+    clear: bool,
+    last: &mut Option<Backdrop>,
+) -> Option<Framebuffer> {
+    let bar = rect(bar);
+    let monitor = rect(monitor);
+    // DWM's reflection over the glass, stretched over the bar's screen.
+    let reflected = |mut g: Framebuffer| {
+        glass::reflect(&mut g, bar.x - monitor.x, bar.y - monitor.y, monitor.w, monitor.h);
+        g
+    };
+    if !clear {
+        *last = None;
+        return Some(reflected(Framebuffer::new(bar.w.max(0), bar.h.max(0), color.opaque())));
+    }
+    if let Some(b) = last.as_ref().filter(|b| b.fresh && b.bar == bar && b.color == color) {
+        return Some(b.glass.clone());
+    }
+    let at = reach(bar, monitor);
+    // The screen as `changed` last read it while the bar stays, else read now.
+    let around = match last.take().filter(|b| b.bar == bar) {
+        Some(b) => b.around,
+        None => behind(hwnd, at)?,
+    };
+    let glass = reflected(glass::glass(&around, bar.x - at.x, bar.y - at.y, bar.w, bar.h, &color));
+    *last = Some(Backdrop { bar, color, around, glass: glass.clone(), fresh: true });
+    Some(glass)
+}
+
+/// Whether the screen behind the bar window `hwnd` changed since the glass was made.
+pub fn changed(hwnd: HWND, b: &mut Backdrop, monitor: &RECT) -> bool {
+    match behind(hwnd, reach(b.bar, rect(monitor))) {
+        Some(now) if now != b.around => {
+            b.around = now;
+            b.fresh = false;
+            true
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_blur_reads_around_the_bar_on_its_monitor() {
+        let monitor = Rect::new(0, 0, 1920, 1080);
+        assert_eq!(reach(Rect::new(0, 1040, 1920, 40), monitor), Rect::new(0, 1033, 1920, 47));
+        assert_eq!(reach(Rect::new(100, 0, 500, 40), monitor), Rect::new(90, 0, 520, 47));
+    }
+}

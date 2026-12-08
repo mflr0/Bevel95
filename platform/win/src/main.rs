@@ -40,6 +40,7 @@ mod failsafe;
 mod file_ops;
 mod find_window;
 mod fullscreen;
+mod glass;
 mod install;
 mod installed;
 mod keys;

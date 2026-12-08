@@ -2523,3 +2523,30 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
 - Compared (`core/tests/file_props_pc.rs`, dates and this PC's paths left out): 0 pixels differ in all 75 cases (60
   drawn from the PCs' test files' facts, 15 photographs of the live windows); 98's Location reads "C:\Test" in the
   captures taken after its window was refreshed, "C:\TEST" before.
+
+## Windows 7's Aero glass (measured 2026-12-08 on Windows 7 Ultimate SP1, `core/src/seven/glass.rs`)
+
+- Sources: the Windows 7 VM's captures (1349x715 and 1920x955, 100%) over black, white, single lines and noise
+  forms behind the taskbar, for the 16 colour presets and Sky at ten intensities, with transparency on and off;
+  the colours as DWM keeps them (`HKCU\Software\Microsoft\Windows\DWM`); aero.msstyles' own pictures.
+- The glass over a blurred background pixel `b`: `b * blur + C * color + C * Y(b) * afterglow` per channel, the
+  three balances in hundredths (DWM's `ColorizationBlurBalance`, `ColorizationColorBalance`,
+  `ColorizationAfterglowBalance`), `C` the colour, `Y` the Rec. 709 luma (0 to 1). Exact on the captures over
+  plain colours.
+- The blur: a 15-tap kernel down (sum 201) and a 21-tap kernel across that goes by the column's phase from the
+  region's left (`x % 4`); it reads 10 columns and 7 rows past the bar, the screen's edge pixels repeated.
+- The 16 presets (colour, then colour, afterglow and blur balances): Sky 6B74B8FC 8/43/49 ... Frost 54FCFCFC
+  5/35/60 (the list: `PRESETS`). The balances follow the colour's alpha `p` (percent): afterglow `5 + (p - 10) *
+  4/3` up to 40%, then `45 - (p - 40) * 4/3`; blur `50 - (p - 40) * 2/3` from 40%; colour the rest (whole numbers,
+  cut).
+- Transparency off: one colour, `share = (p - 10) * 4/3` cut to a whole number, the colour that share of the way
+  from grey 223 (77 of the 78 channels of 26 captures exact, one 1 off).
+- The reflection, in both: aero.msstyles' DWM atlas (STREAM 971, 1357x780), DWMWindow part 40 at (555, 0, 1357,
+  604), stretched over the whole screen (nearest pixel), laid over the glass and under the theme's pictures at 3/4
+  of its alpha; it is streaks of white and of black. Within 1 for 99% of the channels.
+- Over the glass: TaskBar2Composited::TaskBar part 1 (picture 845, margins 0, 0, 2, 0) at the zones,
+  TaskBand2Composited::TaskBand2 part 1 (picture 1028, margins 39, 39, 2, 0) between them; the task buttons are
+  TaskBand2's own (1014; TaskBand2Composited overrides only parts 1 and 2); the orb at 100% is explorer.exe's
+  6805 at (0, -7); Show desktop solved from the captures over black and white.
+- Read: Bevel95 reads the screen behind the bar through Windows' magnifier with the bar left out of the
+  magnifier's picture (the bar stays in screen captures), at the tick (100 ms) and every 15 ms while it changes.

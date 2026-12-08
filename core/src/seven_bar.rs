@@ -282,6 +282,7 @@ pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
         time: bar.clock.clone(),
         date: bar.date.clone(),
         clock_space: space,
+        glass: bar.seven_glass.clone(),
     };
     seven::paint(fb, &seven_bar, &l, letters(bar));
     bar_layout(fonts, fb.width, bar)

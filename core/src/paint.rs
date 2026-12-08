@@ -83,6 +83,9 @@ pub struct Bar {
     pub seven_dpi: crate::seven::Dpi,
     /// Bevel95's own "Thicker lines at larger sizes" under the 7 style (brief 120, step 4).
     pub seven_thick: bool,
+    /// Under the 7 style's Aero look: the glass behind the bar, the bar's size
+    /// (`seven::glass::glass`). None: Windows 7 Basic.
+    pub seven_glass: Option<crate::fb::Framebuffer>,
     /// Under the 7 style, no notification icon is hidden in the box the arrow opens, so the arrow
     /// is not drawn (brief 125; `tray` then holds every icon). False: the arrow shows.
     pub tray_all_shown: bool,

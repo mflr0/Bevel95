@@ -561,6 +561,9 @@ fn properties_scene(theme: &Theme, era: Era, fonts: &Fonts, sheet: properties::S
         update_check: true,
         windows_display: false,
         seven_thick: false,
+        seven_aero: false,
+        seven_color: bevel_core::seven::glass::Colorization::default(),
+        seven_transparency: true,
         xp_upscaled: false,
         portable: false,
         desktop_shortcuts: false,
@@ -607,6 +610,9 @@ fn settings_values(theme: &Theme, era: Era) -> properties::Values {
         update_check: true,
         windows_display: false,
         seven_thick: false,
+        seven_aero: false,
+        seven_color: bevel_core::seven::glass::Colorization::default(),
+        seven_transparency: true,
         xp_upscaled: false,
         portable: false,
         desktop_shortcuts: false,
@@ -640,6 +646,9 @@ fn quarter_size_scene(theme: &Theme, era: Era, fonts: &Fonts, open: Option<prope
         update_check: true,
         windows_display: false,
         seven_thick: false,
+        seven_aero: false,
+        seven_color: bevel_core::seven::glass::Colorization::default(),
+        seven_transparency: true,
         xp_upscaled: false,
         portable: false,
         desktop_shortcuts: false,
@@ -834,6 +843,9 @@ fn programs_scene(theme: &Theme, era: Era, fonts: &Fonts, shown: Shown) -> Frame
         update_check: true,
         windows_display: false,
         seven_thick: false,
+        seven_aero: false,
+        seven_color: bevel_core::seven::glass::Colorization::default(),
+        seven_transparency: true,
         xp_upscaled: false,
         portable: false,
         desktop_shortcuts: false,
@@ -2348,7 +2360,7 @@ fn scenes() -> Vec<Scene> {
             );
             add(
                 "bevel95-settings-theme-7",
-                "Bevel95 Settings, Theme page under the 7 style: the quarter sizes' box grey, the Windows 7 group's thicker lines",
+                "Bevel95 Settings, Theme page under the 7 style: the quarter sizes' box grey; the Windows 7 group: Aero off (Basic), Transparency grey, the thicker lines",
                 theme_style_scene(theme, era, &fonts, bevel_core::theme::BarStyle::Seven),
             );
         }

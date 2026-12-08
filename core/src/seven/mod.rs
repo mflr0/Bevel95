@@ -26,6 +26,7 @@
 //!
 //! The Start menu is in [`menu`].
 
+pub mod glass;
 pub mod menu;
 pub mod overflow;
 pub mod popup;
@@ -369,6 +370,9 @@ pub struct SevenBar {
     /// screenshots); how it is chosen is not known: PROVISIONAL, the caller decides
     /// ([`clock_space_for`] is a stand-in).
     pub clock_space: i32,
+    /// Aero: the glass behind the bar (`glass::glass`, the layout's size), the theme's composited
+    /// pictures laid over it. None: Windows 7 Basic.
+    pub glass: Option<Framebuffer>,
 }
 
 /// Where everything goes on a bar `width` wide.
@@ -598,6 +602,14 @@ const ORB_200_PIC: ArtPic = crate::art::pic_exactly::<{ 106 * 318 * 4 }>("seven/
 const ARROW_120_PIC: ArtPic = crate::art::pic_exactly::<{ 25 * 72 * 4 }>("seven/tray-arrow-120-pm", Look::Win7);
 const ARROW_144_PIC: ArtPic = crate::art::pic_exactly::<{ 29 * 84 * 4 }>("seven/tray-arrow-144-pm", Look::Win7);
 const SHOW_PIC: ArtPic = crate::art::pic_exactly::<{ 15 * 120 * 4 }>("seven/show-desktop", Look::Win7);
+// Aero's (the theme's composited parts, explorer.exe's orb at 100%, Show desktop from the
+// captures over glass).
+const AERO_BAR_PIC: ArtPic = crate::art::pic_exactly::<{ 3 * 4 }>("seven/aero-bar-845-pm", Look::Win7);
+const AERO_BAND_PIC: ArtPic = crate::art::pic_exactly::<{ 79 * 3 * 4 }>("seven/aero-band-1028-pm", Look::Win7);
+const AERO_SHOW_PIC: ArtPic = crate::art::pic_exactly::<{ 15 * 120 * 4 }>("seven/aero-show-desktop-pm", Look::Win7);
+const ORB_100_PIC: ArtPic = crate::art::pic_exactly::<{ 54 * 162 * 4 }>("seven/orb-100-pm", Look::Win7);
+const ARROW_96_PIC: ArtPic = crate::art::pic_exactly::<{ 21 * 60 * 4 }>("seven/tray-arrow-96-pm", Look::Win7);
+const ARROW_OPEN_96_PIC: ArtPic = crate::art::pic_exactly::<{ 21 * 60 * 4 }>("seven/tray-arrow-open-96-pm", Look::Win7);
 
 /// Pixel (x, y) of an RGBA picture `w` wide, as 0xAARRGGBB.
 fn px(rgba: impl AsRef<[u8]>, w: i32, x: i32, y: i32) -> u32 {
@@ -736,12 +748,30 @@ pub fn background(l: &Layout, x: i32, y: i32) -> u32 {
     px(FADE_PIC, 40, 0, y)
 }
 
-/// The orb's premultiplied picture above 100% (side, bytes).
-fn orb_picture(dpi: Dpi) -> Option<(i32, &'static [u8])> {
+/// Aero's pictures over the glass at column `x`, row `y`, premultiplied: the theme's composited
+/// bar (845) at the zones, its composited band (1028: the same two top lines, its fill clear in
+/// the middle and darker toward the zones over 39 columns each side) between them; Show desktop
+/// at the end. Rows as `background`'s; the captures over black and white agree to the unit.
+pub fn aero_overlay(l: &Layout, x: i32, y: i32) -> u32 {
+    if x >= l.show_desktop.x {
+        return px(AERO_SHOW_PIC, SHOW_DESKTOP_W, (x - l.show_desktop.x).min(SHOW_DESKTOP_W - 1), row_of(y, l.height, 15, 2, l.thick));
+    }
+    let row = if y < 2 * l.thick { y / l.thick } else { 2 };
+    let left_end = l.dpi.left_zone_end();
+    if x <= left_end || x >= l.zone {
+        return px(AERO_BAR_PIC, 1, 0, row);
+    }
+    px(AERO_BAND_PIC, 79, stretch_index(x - left_end - 1, l.zone - left_end - 1, 79, FADE, FADE), row)
+}
+
+/// The orb's premultiplied picture (side, bytes), where explorer.exe's bitmap is drawn: above
+/// 100%, and at 100% under Aero (6805; Basic's is cut from its captures).
+fn orb_picture(dpi: Dpi, aero: bool) -> Option<(i32, &'static [u8])> {
     match dpi.orb_side() {
         106 => Some((106, ORB_200_PIC.bytes())),
         81 => Some((81, ORB_150_PIC.bytes())),
         66 => Some((66, ORB_125_PIC.bytes())),
+        54 if aero => Some((54, ORB_100_PIC.bytes())),
         _ => None,
     }
 }
@@ -750,18 +780,32 @@ fn orb_picture(dpi: Dpi) -> Option<(i32, &'static [u8])> {
 /// the clock.
 pub fn paint(fb: &mut Framebuffer, bar: &SevenBar, l: &Layout, font: &Font) {
     let h = l.height;
-    for y in 0..h {
-        for x in 0..l.width {
-            fb.set(x, y, background(l, x, y));
-        }
-    }
     let show = bar.show_desktop.index() * HEIGHT;
-    for y in 0..h {
-        for x in 0..SHOW_DESKTOP_W {
-            fb.set(l.show_desktop.x + x, y, px(SHOW_PIC, SHOW_DESKTOP_W, x, show + row_of(y, h, 15, 2, l.thick)));
+    if let Some(glass) = &bar.glass {
+        for y in 0..h {
+            for x in 0..l.width {
+                fb.set(x, y, if x < glass.width && y < glass.height { glass.get(x, y) } else { 0xFF00_0000 });
+                if x < l.show_desktop.x {
+                    fb.over_premultiplied(x, y, aero_overlay(l, x, y));
+                } else {
+                    let sx = x - l.show_desktop.x;
+                    fb.over_premultiplied(x, y, px(AERO_SHOW_PIC, SHOW_DESKTOP_W, sx.min(SHOW_DESKTOP_W - 1), show + row_of(y, h, 15, 2, l.thick)));
+                }
+            }
+        }
+    } else {
+        for y in 0..h {
+            for x in 0..l.width {
+                fb.set(x, y, background(l, x, y));
+            }
+        }
+        for y in 0..h {
+            for x in 0..SHOW_DESKTOP_W {
+                fb.set(l.show_desktop.x + x, y, px(SHOW_PIC, SHOW_DESKTOP_W, x, show + row_of(y, h, 15, 2, l.thick)));
+            }
         }
     }
-    match orb_picture(l.dpi) {
+    match orb_picture(l.dpi, bar.glass.is_some()) {
         None => {
             let orb_row = HEIGHT
                 * match bar.orb {
@@ -817,7 +861,18 @@ pub fn paint(fb: &mut Framebuffer, bar: &SevenBar, l: &Layout, font: &Font) {
         _ => bar.arrow.index(),
     };
     // (nothing hidden: no arrow, brief 125)
-    if l.arrow_shown && dpi == Dpi::P100 {
+    if l.arrow_shown && dpi == Dpi::P100 && bar.glass.is_some() {
+        // Aero: the theme's own button over the glass (TrayNotifyHoriz::Button 1062, or
+        // TrayNotifyHorizOpen's 1066 while the box is open: normal, under the pointer, pressed),
+        // its arrow at the arrow's place (found over the captures to the unit).
+        let pic = (if bar.arrow_open { ARROW_OPEN_96_PIC } else { ARROW_96_PIC }).bytes();
+        let state = bar.arrow.index();
+        for y in 0..20 {
+            for x in 0..21 {
+                fb.over_premultiplied(l.arrow.x - 6 + x, l.arrow.y - 7 + y, px(pic, 21, x, state * 20 + y));
+            }
+        }
+    } else if l.arrow_shown && dpi == Dpi::P100 {
         for y in 0..HEIGHT {
             for x in 0..ARROW_BUTTON_W {
                 fb.set(l.arrow_button.x + x, y, px(ARROW_BUTTON_PIC, ARROW_BUTTON_W, x, arrow * HEIGHT + y));
