@@ -192,15 +192,21 @@ pub fn start_due(last: Option<(&str, std::time::Instant)>, link: &str, now: std:
 /// How long Windows 7's explorer.exe takes to light a part up under the pointer (`rising`), and
 /// to put it out, in ms, in even steps: the Start orb 300 each way (filmed on Windows 7 SP1 at
 /// 125%, Aero and Windows 7 Basic alike, 2026-12-08), a running program's coloured light 200 up
-/// and 280 out (filmed at 100%, 2026-12-08; its frame turns at once). A part not listed changes
-/// at once (a pinned program not running does, in the same films).
+/// and 280 out (filmed at 100%, 2026-12-08; its frame turns at once), a notification icon's box
+/// 240 each way in four even steps (`TRAY_STEPS`; filmed at 100%, 2026-12-08). A part not listed
+/// changes at once (a pinned program not running and the clock do, in the same films).
 fn fade_ms(part: PointerPart, rising: bool) -> Option<f32> {
     match part {
         PointerPart::Start => Some(300.0),
         PointerPart::Task(_) => Some(if rising { 200.0 } else { 280.0 }),
+        PointerPart::TrayIcon(_) => Some(240.0),
         _ => None,
     }
 }
+
+/// How many steps a notification icon's box lights up and goes out in (a quarter of the way each,
+/// 60 ms apart, in the films).
+const TRAY_STEPS: f32 = 4.0;
 
 /// How lit `part` is while it fades, and the pointer's last column over it (`Bar::glow`).
 fn glow_of(bar: &Bar, part: PointerPart) -> Option<(f32, i32)> {
@@ -323,6 +329,14 @@ pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
         arrow_open: bar.tray_box_open,
         show_desktop: press(PointerPart::ShowDesktop),
         pages: if bar.scroll_pressed.is_some() { Press::Pressed } else { press(PointerPart::Pages) },
+        tray_boxes: (0..bar.tray.len())
+            .map(|i| match (press(PointerPart::TrayIcon(i)), glow_of(bar, PointerPart::TrayIcon(i))) {
+                (Press::Pressed, _) => (Press::Pressed, 255),
+                (_, Some((lit, _))) => (Press::Hot, ((lit * TRAY_STEPS).round() / TRAY_STEPS * 255.0) as u8),
+                (state, None) => (state, 255),
+            })
+            .collect(),
+        clock_box: press(PointerPart::Clock),
         time: bar.clock.clone(),
         date: bar.date.clone(),
         clock_space: space,
@@ -365,6 +379,42 @@ mod tests {
         assert_eq!(glow, [(PointerPart::Task(2), 1.0, 90)]);
         assert!(step_glow(&mut glow, None, 140.0));
         assert_eq!(glow, [(PointerPart::Task(2), 0.5, 90)]);
+    }
+
+    /// A notification icon's box lights up in four steps under the pointer and goes out the same
+    /// way; pressed it shows at once; the clock's box shows at once.
+    #[test]
+    fn the_notification_boxes_light_in_steps() {
+        let mut glow = Vec::new();
+        let boxes = |glow: &Vec<(PointerPart, f32, i32)>, pointer, down| {
+            let bar = Bar { tray: vec![None, None], pointer, pointer_down: down, glow: glow.clone(), clock: "3:45 PM".into(), ..Bar::default() };
+            let regular = crate::text::Font::parse(include_str!("../tests/fixtures/tahoma-11px.font")).unwrap();
+            let bold = crate::text::Font::parse(include_str!("../tests/fixtures/tahoma-11px-bold.font")).unwrap();
+            let fonts = Fonts { regular: &regular, bold: &bold };
+            let mut fb = Framebuffer::new(800, 40, 0);
+            paint_bar(&mut fb, &fonts, &bar);
+            let l = bar_layout(&fonts, 800, &bar);
+            // the bottom glow's middle, of the second icon and of the clock
+            let (icon, clock) = (l.tray[1], l.clock);
+            // (the box is what the pointer is on: 4 columns either side of the icon at 100%)
+            let at = |x| l.tray_icon_at(&crate::theme::WIN7, x, 20);
+            assert_eq!((at(icon.x - 5), at(icon.x - 4), at(icon.right() + 3), at(icon.right() + 4)), (Some(0), Some(1), Some(1), None));
+            (fb.get(icon.x + icon.w / 2, 39) & 0xFF, fb.get(clock.x + clock.w / 2, 39) & 0xFF, fb.get(icon.x - 2, 20))
+        };
+        let off = boxes(&glow, None, false);
+        let over = Some((PointerPart::TrayIcon(1), 0));
+        step_glow(&mut glow, over, 0.0);
+        assert_eq!(boxes(&glow, over.map(|p| p.0), false), off, "not yet");
+        step_glow(&mut glow, over, 70.0);
+        let quarter = boxes(&glow, over.map(|p| p.0), false);
+        step_glow(&mut glow, over, 180.0);
+        let full = boxes(&glow, over.map(|p| p.0), false);
+        assert!(off.0 < quarter.0 && quarter.0 < full.0, "{off:?} {quarter:?} {full:?}");
+        assert!(boxes(&glow, over.map(|p| p.0), true).2 != full.2, "pressed: darker inside");
+        step_glow(&mut glow, None, 100.0);
+        let fading = boxes(&glow, None, false);
+        assert!(off.0 < fading.0 && fading.0 < full.0);
+        assert!(boxes(&Vec::new(), Some(PointerPart::Clock), false).1 > off.1, "the clock's at once");
     }
 
     /// A running program's button under the pointer gets Windows 7's light in its picture's

@@ -1958,6 +1958,12 @@ fn pointer_part_at(x: i32, y: i32) -> Option<bevel_core::paint::PointerPart> {
         if layout.scroll.is_some_and(|s| s.up.contains(x, y) || s.down.contains(x, y)) {
             return Some(PointerPart::Pages);
         }
+        if let Some(i) = layout.tray_icon_at(app.theme, x, y) {
+            return Some(PointerPart::TrayIcon(i));
+        }
+        if layout.clock.w > 0 && layout.clock.contains(x, y) {
+            return Some(PointerPart::Clock);
+        }
         layout.tray_arrow.filter(|r| r.contains(x, y)).map(|_| PointerPart::TrayArrow)
     })
     .flatten()

@@ -97,6 +97,12 @@ pub(crate) const ENTRIES: &[Entry] = &[
     // aero.msstyles' STREAM 971 (the DWM atlas, 1357x780) at DWMWindow part 40's rectangle
     // (555, 0, 1357, 604); every pixel of it is a grey (red = green = blue), kept once.
     seven("seven/glass-reflection", include_bytes!("../assets/seven/glass-reflection.ga")),
+    // 31x87 and 55x87 premultiplied as stored (TrayNotify::Toolbar part 1, picture 1061, and
+    // TrayNotify::Clock, picture 1060; sizing margins 2, 2, 14, 14; Aero and Windows 7 Basic
+    // alike): the box under a notification icon and the clock, 3 states of 29 rows (normal:
+    // empty, under the pointer, pressed).
+    seven("seven/tray-box-1061-pm", include_bytes!("../assets/seven/tray-box-1061-pm.rgba")),
+    seven("seven/clock-box-1060-pm", include_bytes!("../assets/seven/clock-box-1060-pm.rgba")),
     // 20x342 premultiplied (StartPanelPriv part 6, picture 781): the Start menu's left part (its
     // frame, the white pane, the two columns between the panes), sizing margins 12, 6, 11, 0.
     seven("seven/menu-left-pm", include_bytes!("../assets/seven/menu-left-pm.rgba")),

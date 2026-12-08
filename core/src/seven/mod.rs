@@ -25,7 +25,9 @@
 //! bar (Windows draws it 7 rows above the bar in a window of its own; Bevel95's bar paints only
 //! inside the bar), a bar with no notification icons (the arrow's place is a guess), the clock's
 //! letters (plain Tahoma 8 pt standing in for Windows 7's smoothed Segoe UI 9 pt), the clock's width
-//! (given by the caller).
+//! (given by the caller), the boxes under a notification icon and the clock at scales other than
+//! 100%, the clock's box turning from under the pointer to pressed at once (Windows 7 fades it in
+//! about 150 ms).
 //!
 //! The Start menu is in [`menu`].
 
@@ -422,6 +424,11 @@ pub struct SevenBar {
     /// The page arrows of a full bar (shown when the layout pages; pressed shows as under the
     /// pointer: PROVISIONAL, no capture shows it held).
     pub pages: Press,
+    /// Each notification icon's box, in `tray_icons`' order (fewer: the rest normal): under the
+    /// pointer, how lit (0 to 255: it fades, `seven_bar`), or pressed.
+    pub tray_boxes: Vec<(Press, u8)>,
+    /// The clock's box: under the pointer or pressed (at once).
+    pub clock_box: Press,
     /// The clock's two lines.
     pub time: String,
     pub date: String,
@@ -670,6 +677,8 @@ const AERO_SHOW_PIC: ArtPic = crate::art::pic_exactly::<{ 15 * 120 * 4 }>("seven
 const ORB_100_PIC: ArtPic = crate::art::pic_exactly::<{ 54 * 162 * 4 }>("seven/orb-100-pm", Look::Win7);
 const ARROW_96_PIC: ArtPic = crate::art::pic_exactly::<{ 21 * 60 * 4 }>("seven/tray-arrow-96-pm", Look::Win7);
 const ARROW_OPEN_96_PIC: ArtPic = crate::art::pic_exactly::<{ 21 * 60 * 4 }>("seven/tray-arrow-open-96-pm", Look::Win7);
+const TRAY_BOX_PIC: ArtPic = crate::art::pic_exactly::<{ 31 * 87 * 4 }>("seven/tray-box-1061-pm", Look::Win7);
+const CLOCK_BOX_PIC: ArtPic = crate::art::pic_exactly::<{ 55 * 87 * 4 }>("seven/clock-box-1060-pm", Look::Win7);
 // Windows 7's light over a button under the pointer (`Light`), measured: 121 x 80 cells of two
 // bytes (the colour's share, the white's share plus 64, of 255), rows 0..39 the button's inside,
 // 40..79 its 2-pixel rim, column 60 + k for a pixel k to the right of the light's middle.
@@ -747,6 +756,22 @@ fn lay_stretched(fb: &mut Framebuffer, pic: ArtPic, w: i32, state: i32, x: i32, 
         for dx in 0..dw {
             let sx = stretch_thick(dx, dw, w, 3, 3, t);
             fb.over_premultiplied(x + dx, y, px(pic, w, sx, sy));
+        }
+    }
+}
+
+/// Lays state `press` of a notification box picture `w` wide (TrayNotify's: 3 states of 29 rows,
+/// sizing margins 2, 2, 14, 14), `lit` of 255 of it, at column `x`, `dw` wide, from row 2 to row
+/// `h` - 1; normal is empty.
+#[allow(clippy::too_many_arguments)]
+fn lay_box(fb: &mut Framebuffer, pic: ArtPic, w: i32, press: Press, lit: u8, x: i32, dw: i32, h: i32, t: i32) {
+    if press == Press::Normal {
+        return;
+    }
+    for y in 2..h {
+        let sy = press.index() * 29 + stretch_index(y - 2, h - 2, 29, 14, 14);
+        for dx in 0..dw {
+            fb.over_premultiplied(x + dx, y, mix(0, px(pic.bytes(), w, stretch_thick(dx, dw, w, 2, 2, t), sy), lit));
         }
     }
 }
@@ -990,6 +1015,13 @@ pub fn paint(fb: &mut Framebuffer, bar: &SevenBar, l: &Layout, font: &Font) {
             }
         }
     }
+    // Under the pointer each notification icon and the clock has the theme's box, under the icon
+    // and the letters: as wide as the icon's step (the icon in its middle) and as the clock's
+    // space, from row 2 to the bottom (measured exact at 100%; PROVISIONAL at other scales).
+    for (&(press, lit), r) in bar.tray_boxes.iter().zip(&l.tray_icons) {
+        lay_box(fb, TRAY_BOX_PIC, 31, press, lit, r.x - r.w / 4, r.w * 3 / 2, h, l.thick);
+    }
+    lay_box(fb, CLOCK_BOX_PIC, 55, bar.clock_box, 255, l.clock.0, l.clock.1 - l.clock.0 + 1, h, l.thick);
     // Each notification icon at the scale's size (16, 20, 24, 28, 32: Windows 7's own, scales.md),
     // from the program's own picture (handed at its own size: shrunk by averaging; a 16 enlarged
     // the same way, area by area, never nearest; brief 120, the owner's tiny icons at 1.5).

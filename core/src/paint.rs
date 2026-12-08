@@ -114,6 +114,10 @@ pub enum PointerPart {
     TrayArrow,
     /// The page arrows of a full bar (Windows 7 lights both together).
     Pages,
+    /// A notification icon's box (an index into `Bar::tray`; Windows 7's only).
+    TrayIcon(usize),
+    /// The clock (Windows 7's only).
+    Clock,
 }
 
 /// A live program picture on the bar (not one of the old Windows' own cut pictures): a pinned
