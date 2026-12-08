@@ -1256,6 +1256,14 @@ mod tests {
         assert_eq!(hot_colour(&icon(&[(320, 0xFFFF_0000), (320, 0xFFFF_3C00), (384, 0xFFFF_003C)])), 0xFF1317, "one group's average");
     }
 
+    /// Show desktop over the glass has its three states (measured over black and over white on
+    /// Windows 7 at 100%): lighter under the pointer, lighter still pressed.
+    #[test]
+    fn show_desktop_over_glass_lights_and_presses() {
+        let row = |state: i32| (0..SHOW_DESKTOP_W).map(|x| px(AERO_SHOW_PIC, SHOW_DESKTOP_W, x, state * HEIGHT + 20)).collect::<Vec<_>>();
+        assert!(row(0) != row(1) && row(1) != row(2));
+    }
+
     /// Brief 116: each slot's frame is the theme's task button in the state Windows 7 uses (1
     /// running, 2 under the pointer, 3 pressed, 4 in front, 5 and 6 in front under the pointer and
     /// pressed, 7 flashing); a pinned program not running has a frame only under the pointer and

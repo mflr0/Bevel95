@@ -83,7 +83,8 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/aero-band-1028-pm", include_bytes!("../assets/seven/aero-band-1028-pm.rgba")),
     // 15x120 premultiplied: Show desktop over the glass, 40 rows each: normal, under the pointer,
     // pressed; solved from the captures over black and over white (each pixel's colour and
-    // see-through share; Windows draws it in code).
+    // see-through share; Windows draws it in code; under the pointer and pressed captured at
+    // 100% before Aero Peek starts, matched within 2 levels on both).
     seven("seven/aero-show-desktop-pm", include_bytes!("../assets/seven/aero-show-desktop-pm.rgba")),
     // 54x162 premultiplied (explorer.exe's bitmap 6805, the set whose 125..200% bitmaps are above):
     // the orb at 100% over the glass, 3 states of 54 (normal, under the pointer, pressed), 7 rows
