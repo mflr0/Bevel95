@@ -77,6 +77,9 @@ pub struct Bar {
     /// stack shows two and three or more).
     pub pointer: Option<PointerPart>,
     pub pointer_down: bool,
+    /// Windows 7's parts lighting up or going out under the pointer, and how lit each is (0 to 1;
+    /// a part not listed is lit while under the pointer): `seven_bar::step_glow` moves them.
+    pub glow: Vec<(PointerPart, f32)>,
     pub task_windows: Vec<usize>,
     /// The scale Windows 7's bar is drawn for in the screen's own pixels (brief 116, step 5: at
     /// Bevel95's sizes 1.25, 1.5 and 2 under the 7 style, not enlarged); 100% everywhere else.

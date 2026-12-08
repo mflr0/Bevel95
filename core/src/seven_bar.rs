@@ -190,6 +190,37 @@ pub fn start_due(last: Option<(&str, std::time::Instant)>, link: &str, now: std:
 }
 
 /// The live picture a slot shows: a pinned program's own (also while it runs), else the task's.
+/// How long Windows 7's explorer.exe takes to light a part up under the pointer, and to put it
+/// out, in ms: the Start orb 300 each way, in even steps (filmed on Windows 7 SP1 at 125%, Aero
+/// and Windows 7 Basic alike, 2026-12-08). A part not listed changes at once (a pinned program
+/// not running does, in the same films).
+fn fade_ms(part: PointerPart) -> Option<f32> {
+    match part {
+        PointerPart::Start => Some(300.0),
+        _ => None,
+    }
+}
+
+/// How lit `part` is while it fades (`Bar::glow`).
+fn glow_of(bar: &Bar, part: PointerPart) -> Option<f32> {
+    bar.glow.iter().find(|g| g.0 == part).map(|g| g.1)
+}
+
+/// Moves each part's glow `ms` on (`Bar::glow`): toward 1 under the pointer, toward 0 elsewhere,
+/// at its fade's pace; a part gone out leaves the list. Whether any still moves (the caller
+/// paints again and steps on).
+pub fn step_glow(glow: &mut Vec<(PointerPart, f32)>, pointer: Option<PointerPart>, ms: f32) -> bool {
+    if let Some(p) = pointer.filter(|&p| fade_ms(p).is_some() && !glow.iter().any(|g| g.0 == p)) {
+        glow.push((p, 0.0));
+    }
+    for (part, lit) in glow.iter_mut() {
+        let step = ms / fade_ms(*part).unwrap_or(ms.max(1.0));
+        *lit = if pointer == Some(*part) { (*lit + step).min(1.0) } else { (*lit - step).max(0.0) };
+    }
+    glow.retain(|g| g.1 > 0.0 || pointer == Some(g.0));
+    glow.iter().any(|&(part, lit)| if pointer == Some(part) { lit < 1.0 } else { lit > 0.0 })
+}
+
 fn live_icon_of(s: &SlotOf) -> LiveIcon {
     match *s {
         SlotOf::Pinned(k, _) => LiveIcon::Pinned(k),
@@ -268,8 +299,11 @@ pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
     let orb = match (bar.start_pressed, at(PointerPart::Start)) {
         (true, _) => Orb::MenuOpen,
         (false, (_, true)) => Orb::Pressed,
-        (false, (true, false)) => Orb::Hot,
-        _ => Orb::Normal,
+        (false, (hot, false)) => match glow_of(bar, PointerPart::Start).unwrap_or(if hot { 1.0 } else { 0.0 }) {
+            lit if lit >= 1.0 => Orb::Hot,
+            lit if lit <= 0.0 => Orb::Normal,
+            lit => Orb::Glowing((lit * 255.0) as u8),
+        },
     };
     let seven_bar = SevenBar {
         orb,
@@ -295,6 +329,24 @@ mod tests {
 
     fn task(state: TaskState) -> Task {
         Task { title: "W".into(), icon: None, state }
+    }
+
+    /// The orb lights up in 300 ms under the pointer and goes out in 300 once it left, from
+    /// wherever it was; a pinned program's button changes at once (the films of 2026-12-08).
+    #[test]
+    fn the_orb_fades_in_and_out_in_300_ms() {
+        let mut glow = Vec::new();
+        assert!(step_glow(&mut glow, Some(PointerPart::Start), 0.0));
+        assert!(step_glow(&mut glow, Some(PointerPart::Start), 150.0));
+        assert_eq!(glow, [(PointerPart::Start, 0.5)]);
+        assert!(!step_glow(&mut glow, Some(PointerPart::Start), 150.0));
+        assert_eq!(glow, [(PointerPart::Start, 1.0)]);
+        assert!(step_glow(&mut glow, None, 225.0));
+        assert_eq!(glow, [(PointerPart::Start, 0.25)]);
+        assert!(!step_glow(&mut glow, None, 100.0));
+        assert!(glow.is_empty());
+        assert!(!step_glow(&mut glow, Some(PointerPart::Pinned(0)), 15.0));
+        assert!(glow.is_empty());
     }
 
     /// Which slot a window gets: pinned and running in the pinned place, several windows of one

@@ -371,6 +371,9 @@ pub(crate) const MOTION_MS: u32 = 15;
 const GLASS: usize = 6;
 const GLASS_MS: u32 = 15;
 const GLASS_STILL: u32 = 30;
+/// The timer that moves the 7 style's parts lighting up or going out under the pointer
+/// (`seven_bar::step_glow`), at the motion timer's pace, and only while one moves.
+const GLOW: usize = 7;
 /// What the pointer rests on, for tooltips.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hover {
@@ -552,6 +555,9 @@ pub struct App {
     /// the left button is held on it (their buttons have states under the pointer and pressed).
     pointer: Option<bevel_core::paint::PointerPart>,
     pointer_down: bool,
+    /// Under 7's style: the parts lighting up or going out (`Bar::glow`), and when they last moved.
+    glow: Vec<(bevel_core::paint::PointerPart, f32)>,
+    glow_at: Instant,
     /// The notification icon a mouse button went down on (its release goes to it too).
     tray_pressed: Option<(tray::Key, tray::Button)>,
     /// MS Sans Serif, the old dialog font, which the volume control uses in every look.
@@ -1175,6 +1181,8 @@ pub fn run() -> u32 {
             tip_showing: false,
             pointer: None,
             pointer_down: false,
+            glow: Vec::new(),
+            glow_at: Instant::now(),
             tray_pressed: None,
             shell_font,
             volume_muted,
@@ -1964,8 +1972,33 @@ fn set_pointer(bar: HWND, now: Option<bevel_core::paint::PointerPart>) {
     })
     .unwrap_or(false);
     if changed {
+        glow_step(bar, true);
         // SAFETY: our own window.
         unsafe { InvalidateRect(bar, null(), 0) };
+    }
+}
+
+/// The 7 style's parts lighting up or going out one step on (`started`: the pointer moved to
+/// another part, the step starts from now); the timer runs while one moves.
+fn glow_step(bar: HWND, started: bool) {
+    let moving = with_app(|app| {
+        let ms = if started { 0.0 } else { app.glow_at.elapsed().as_secs_f32() * 1000.0 };
+        app.glow_at = Instant::now();
+        let seven = app.bar_style == bevel_core::theme::BarStyle::Seven;
+        let pointer = app.pointer.filter(|_| seven);
+        bevel_core::seven_bar::step_glow(&mut app.glow, pointer, ms)
+    })
+    .unwrap_or(false);
+    // SAFETY: our own window and timer (setting it again only restarts its count).
+    unsafe {
+        if moving {
+            SetTimer(bar, GLOW, MOTION_MS, None);
+        } else {
+            KillTimer(bar, GLOW);
+        }
+        if !started {
+            InvalidateRect(bar, null(), 0);
+        }
     }
 }
 
@@ -3882,6 +3915,7 @@ fn paint_bar(bar: HWND) {
             // Both XP and 7 draw hot/pressed artwork from the tracked pointer state (issue 25).
             pointer: app.pointer,
             pointer_down: app.pointer_down,
+            glow: app.glow.clone(),
             tasks,
             tray: on_bar.iter().map(|&i| all_pictures[i].clone()).collect(),
             tray_all_shown: hidden.is_empty(),
@@ -4808,6 +4842,10 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             let window = task_at(wparam as i32, lparam as i32)
                 .and_then(|i| with_app(|app| app.groups.get(i).and_then(|g| g.windows.first().copied())).flatten());
             return window.unwrap_or(0) as LRESULT;
+        }
+        WM_TIMER if wparam == GLOW => {
+            glow_step(bar, false);
+            return 0;
         }
         WM_TIMER if wparam == MOTION => {
             motion_step(bar);

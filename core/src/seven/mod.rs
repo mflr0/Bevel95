@@ -275,6 +275,17 @@ pub enum Orb {
     Hot,
     /// Held down (the menu opens on the press, so this shows only for a moment).
     Pressed,
+    /// Lighting up under the pointer or going out: this much of the way from `Normal` to `Hot`
+    /// (of 255).
+    Glowing(u8),
+}
+
+/// `a` and `b` mixed channel by channel (alpha too), `n` of 255 of the way to `b`.
+fn mix(a: u32, b: u32, n: u8) -> u32 {
+    let n = u32::from(n);
+    [24, 16, 8, 0].iter().fold(0, |acc, &s| {
+        acc | ((((a >> s) & 255) * (255 - n) + ((b >> s) & 255) * n + 127) / 255) << s
+    })
 }
 
 /// A small button's state (Show desktop, the hidden-icons arrow).
@@ -807,16 +818,17 @@ pub fn paint(fb: &mut Framebuffer, bar: &SevenBar, l: &Layout, font: &Font) {
     }
     match orb_picture(l.dpi, bar.glass.is_some()) {
         None => {
-            let orb_row = HEIGHT
-                * match bar.orb {
-                    Orb::Normal => 0,
-                    Orb::MenuOpen => 1,
-                    Orb::Hot => 2,
-                    Orb::Pressed => 3,
-                };
+            let (orb_row, glow) = match bar.orb {
+                Orb::Normal => (0, None),
+                Orb::MenuOpen => (1, None),
+                Orb::Hot => (2, None),
+                Orb::Pressed => (3, None),
+                Orb::Glowing(n) => (0, Some(n)),
+            };
             for y in 0..HEIGHT {
                 for x in 0..ORB_W {
-                    fb.set(x, y, px(ORB_PIC, ORB_W, x, orb_row + y));
+                    let c = px(ORB_PIC, ORB_W, x, HEIGHT * orb_row + y);
+                    fb.set(x, y, glow.map_or(c, |n| mix(c, px(ORB_PIC, ORB_W, x, 2 * HEIGHT + y), n)));
                 }
             }
         }
@@ -824,10 +836,11 @@ pub fn paint(fb: &mut Framebuffer, bar: &SevenBar, l: &Layout, font: &Font) {
             // explorer.exe's bitmap: normal, under the pointer, pressed (the menu open shows as
             // pressed, as at 100%); centred on the bar, the odd row above (the owner's captures:
             // 9 rows above a 48 bar, 13 above a 56 one), overhanging: only the bar's part drawn.
-            let state = match bar.orb {
-                Orb::Normal => 0,
-                Orb::Hot => 1,
-                Orb::Pressed | Orb::MenuOpen => 2,
+            let (state, glow) = match bar.orb {
+                Orb::Normal => (0, None),
+                Orb::Hot => (1, None),
+                Orb::Pressed | Orb::MenuOpen => (2, None),
+                Orb::Glowing(n) => (0, Some(n)),
             };
             let top = -(side - h + 1) / 2;
             for y in 0..h {
@@ -836,7 +849,8 @@ pub fn paint(fb: &mut Framebuffer, bar: &SevenBar, l: &Layout, font: &Font) {
                     continue;
                 }
                 for x in 0..side {
-                    fb.over_premultiplied(x, y, px(pic, side, x, state * side + sy));
+                    let c = px(pic, side, x, state * side + sy);
+                    fb.over_premultiplied(x, y, glow.map_or(c, |n| mix(c, px(pic, side, x, side + sy), n)));
                 }
             }
         }
