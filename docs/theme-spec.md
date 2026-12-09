@@ -2550,3 +2550,38 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   6805 at (0, -7); Show desktop solved from the captures over black and white.
 - Read: Bevel95 reads the screen behind the bar through Windows' magnifier with the bar left out of the
   magnifier's picture (the bar stays in screen captures), at the tick (100 ms) and every 15 ms while it changes.
+
+## Windows 7's previews of a button's windows (Aero; measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/preview.rs`)
+
+- Sources: the Windows 7 VM's captures at 100, 125, 150, 175 and 200% (LogPixels 96..192, 3024x1702), DPI-aware
+  test windows of one colour and one-colour icons, over a black and a white desktop; films at about 24 ms a frame
+  for the timings; aero.msstyles' TaskbandExtendedUI pictures. The core's drawing equals the captures within 2 at
+  100, 150, 175 and 200% outside the live pictures.
+- Pictures (premultiplied): the frame 1032 (part 1, margins 6, 6, 39, 6) over the glass; its shadow 1033 (part 2,
+  margins 20, 24, 20, 24) over a window 13, 18, 12, 18 larger than the frame at every scale; an entry 1034 (part 3,
+  margins 3, 3, 3, 6: state 0 the window in front, 3 under the pointer over it, 2 pressed over 3); a picture's
+  border 1035 (part 5, margins 2, 3, 2, 3: 1 left and above, 2 right and below); the close button 966 (part 12,
+  margins 2, 2, 5, 7; states 0 normal, 1 under the pointer, 2 pressed) and its cross 1040, 1041, 1042, 1043 at 96,
+  120, 144 (also 168) and 192 DPI, centred.
+- The glass: the bar's (same colour and blur), its reflection at the frame's place; none in the frame's rounded
+  corners (columns left out of the first rows 4, 2, 1, 1 and of the last rows 2, 2, 1, 1).
+- At 100 / 125 / 150 / 175 / 200%: an entry 215 / 269 / 324 / 378 / 432 wide, the frame's margins around the
+  entries 10, 10 / 12, 12 / 13, 14 / 15, 16 / 17, 18 (left and top, right and bottom), entries 2 apart in a row;
+  the largest picture 200x110 / 250x137 / 299x163 / 349x190 / 400x216; the picture's top 39 / 49 / 58 / 68 / 77
+  below the frame's, its bottom 19 / 23 / 27 / 31 / 35 above the frame's; the small picture 16 / 20 / 24 / 28 / 32
+  square, 8 / 10 / 13 / 15 / 17 in from the entry's left and top.
+- A window's picture is its client area shrunk to fit the largest (never enlarged), its width rounded; it starts
+  at the entry's left plus half of the entry's width less the unrounded picture width, cut down (177.46 wide at
+  100%: 18 in).
+- The frame is centred on the button (the half pixel to the left), its bottom 8 rows above the bar's top; the
+  window with its shadow stays on the screen.
+- The title: Segoe UI 9 pt's ClearType letters in white laid with one share a pixel, the share read from the red,
+  green and blue levels by `r + 2g + b` (`text::COMPOSITED`: 0, 18, 39, 56, 72, 86, 101, 114, 127, 138, 149, 159,
+  170, 177, 184, 193, 202, 205, 212, 219, 224, 230, 240, 245, 255; 13 and 15 between their neighbours); its pen 5
+  after the small picture, its cell centred on it (cut toward zero); cut short with "..." at the close button's
+  right edge, at 5 before its left edge while it shows.
+- The close button: 14 at 96 DPI scaled, halves up (14, 18, 21, 25, 28), its right edge 2 per quarter (8, 10, 12,
+  14, 16) in from the entry's, centred on the small picture (cut down); it shows on the entry under the pointer.
+- Timings (150%): the previews show 500 ms after the pointer came onto the button, fade in over 120 ms (0, .47,
+  .70, .87, .97, 1 at 24 ms steps); once the pointer left the button and the previews they stay 500 ms, then fade
+  out over about 150 ms (1, .97, .87, .58, .30, .12, 0 at 24 ms steps).

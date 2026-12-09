@@ -56,6 +56,7 @@ use bevel_winkit::picture_file;
 mod pictures;
 mod popup;
 mod portable_links;
+mod preview;
 mod properties_window;
 mod quick_launch;
 mod remove_window;

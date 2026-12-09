@@ -1,0 +1,566 @@
+//! Windows 7's previews of a task button's windows (the 7 style's Aero look): the pointer resting
+//! on a running program's button for half a second shows, above it, a live picture of each of its
+//! windows (DWM's thumbnails, the window's own pixels as it draws them) in the frame the core lays
+//! out and paints (`bevel_core::seven::preview`, measured on the Windows 7 VM). They fade in, follow
+//! the pointer onto another button at once, and stay while it is on them or on the button; half a
+//! second after it left both they fade out. On them: the entry under the pointer lights up and
+//! shows its close button; a click on an entry brings its window forward, on the close button
+//! closes it (asked as the window menu's Close does). A click on a stack's button shows them at
+//! once (Windows 7 Basic and the classic looks keep the list).
+//!
+//! One layered window, made at the first use and kept, hidden while nothing shows; its timers
+//! run everything. The glass behind the frame is read when they show (the bar's glass leaves the
+//! window out, `glass::leave_out`).
+//! shortcut: no Aero Peek (Windows 7 showed only the window under the pointer after a rest: an
+//! undocumented call), no tooltip of a title cut short, and moving to another button shows its
+//! previews at once where Windows 7 slid the frame there; upgrade from films of the VM.
+//! shortcut: a minimized window is shown whole (its title bar too) at its restored size, since it
+//! has no client area to measure; upgrade by asking DWM for its client part.
+
+use std::cell::RefCell;
+use std::ptr::{null, null_mut};
+use std::time::Instant;
+
+use bevel_core::fb::{Framebuffer, Icon, Rect};
+use bevel_core::seven::preview::{self, Layout, Pointer, Shown};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
+    DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, GetClientRect, HWND_TOPMOST, IsIconic, KillTimer, MA_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetTimer, SetWindowPos, ShowWindow, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+
+use crate::bar::with_app;
+use crate::log::log_win32;
+use crate::util::{point, wide};
+use crate::window_list;
+use bevel_core::window_menu::WindowCommand;
+
+pub const PREVIEW_CLASS: &str = "Bevel95Preview";
+
+/// The window's timers: the pointer rested on a button, it left the button and the previews, a
+/// step of a fade (a 60 Hz screen's frame, as the bar's motion).
+const SHOW: usize = 1;
+const HIDE: usize = 2;
+const FADE: usize = 3;
+
+struct Open {
+    /// The button's index, its windows, and the thumbnail of each (0: DWM gave none).
+    task: usize,
+    windows: Vec<HWND>,
+    thumbs: Vec<isize>,
+    /// Whether each thumbnail is of the client area only (not for a minimized window).
+    client_only: Vec<bool>,
+    layout: Layout,
+    titles: Vec<String>,
+    icons: Vec<Option<Icon>>,
+    front: Vec<bool>,
+    glass: Framebuffer,
+    /// The entry under the pointer and whether on its close button; where the left button went
+    /// down (held).
+    under: Option<(usize, bool)>,
+    held: Option<(usize, bool)>,
+    /// The pointer is on the previews' button, on the previews; WM_MOUSELEAVE armed.
+    on_button: bool,
+    on_previews: bool,
+    tracking: bool,
+    /// When the fade began (out: `fading_out`), and the window's share now.
+    fade_at: Instant,
+    fading_out: bool,
+    alpha: u8,
+}
+
+struct State {
+    hwnd: HWND,
+    /// The button the pointer rests on, waiting for `SHOW`.
+    pending: Option<usize>,
+    open: Option<Open>,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = const { RefCell::new(State { hwnd: null_mut(), pending: None, open: None }) };
+}
+
+/// Our window, made at the first use (null if Windows refused).
+fn window() -> HWND {
+    let hwnd = STATE.with(|s| s.borrow().hwnd);
+    if !hwnd.is_null() {
+        return hwnd;
+    }
+    let class = wide(PREVIEW_CLASS);
+    // SAFETY: a window of our own registered class, never activated.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            class.as_ptr(),
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        )
+    };
+    if hwnd.is_null() {
+        log_win32("CreateWindowExW(previews)");
+    } else {
+        crate::glass::leave_out(hwnd);
+        STATE.with(|s| s.borrow_mut().hwnd = hwnd);
+    }
+    hwnd
+}
+
+/// The pointer is now on task button `task` of the bar (None: on no running program's button, or
+/// off the bar). Called when the part under it changes.
+pub fn pointer_on(task: Option<usize>) {
+    let task = task.filter(|_| with_app(|app| app.aero_glass()).unwrap_or(false));
+    let shown = STATE.with(|s| s.borrow().open.as_ref().map(|o| (o.task, o.on_previews)));
+    let hwnd = window();
+    if hwnd.is_null() {
+        return;
+    }
+    match (shown, task) {
+        (Some((shown, _)), Some(t)) if shown == t => {
+            STATE.with(|s| {
+                if let Some(o) = s.borrow_mut().open.as_mut() {
+                    o.on_button = true;
+                }
+            });
+            stay(hwnd);
+        }
+        // From one button to another: its previews at once, already showing.
+        (Some(_), Some(t)) => {
+            let windows = group_windows(t);
+            open(t, windows, false);
+        }
+        (Some((_, on_previews)), None) => {
+            STATE.with(|s| {
+                if let Some(o) = s.borrow_mut().open.as_mut() {
+                    o.on_button = false;
+                }
+            });
+            if !on_previews {
+                // SAFETY: our own window's timer.
+                unsafe { SetTimer(hwnd, HIDE, preview::HIDE_AFTER_MS, None) };
+            }
+        }
+        (None, _) => {
+            STATE.with(|s| s.borrow_mut().pending = task);
+            // SAFETY: our own window's timer (set again: its count restarts).
+            unsafe {
+                if task.is_some() {
+                    SetTimer(hwnd, SHOW, preview::SHOW_AFTER_MS, None);
+                } else {
+                    KillTimer(hwnd, SHOW);
+                }
+            }
+        }
+    }
+}
+
+/// The previews stay: the hide is forgotten, a fade out turns back.
+fn stay(hwnd: HWND) {
+    // SAFETY: our own window's timer.
+    unsafe { KillTimer(hwnd, HIDE) };
+    let back = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let o = s.open.as_mut()?;
+        o.fading_out.then(|| {
+            o.fading_out = false;
+            o.alpha = 255;
+        })
+    });
+    if back.is_some() {
+        set_alpha(hwnd, 255);
+    }
+}
+
+/// Shows the previews of task button `task` now (a click on a stack's button, or the pointer
+/// moved on from another button's). False: not under Aero, or nothing to show.
+pub fn show(task: usize) -> bool {
+    open(task, group_windows(task), true)
+}
+
+/// Task button `task`'s windows.
+fn group_windows(task: usize) -> Vec<HWND> {
+    with_app(|app| app.groups.get(task).map(|g| g.windows.iter().map(|&id| id as HWND).collect()))
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// Shows the previews of `windows` (task button `task`'s), faded in or (`faded` false) at once.
+fn open(task: usize, windows: Vec<HWND>, faded: bool) -> bool {
+    let hwnd = window();
+    if hwnd.is_null() || windows.is_empty() {
+        return false;
+    }
+    close();
+    let Some((titles, dpi, button, bar_top, monitor, color, clear)) = with_app(|app| {
+        if !app.aero_glass() {
+            return None;
+        }
+        let titles = windows
+            .iter()
+            .map(|&w| app.windows.iter().find(|i| i.id == w as u64).map(|i| i.title.clone()).unwrap_or_default())
+            .collect::<Vec<_>>();
+        Some((titles, app.seven_menu_dpi()?, app.button_rect(task)?, app.bar_top(), app.monitor, app.seven_color, app.seven_transparency))
+    })
+    .flatten() else {
+        return false;
+    };
+    let bar = crate::bar::BAR_HWND.load(std::sync::atomic::Ordering::SeqCst) as HWND;
+    // A thumbnail of each window, and the size of what it shows.
+    let mut thumbs = Vec::new();
+    let mut client_only = Vec::new();
+    let mut sizes = Vec::new();
+    for &w in &windows {
+        let mut id = 0isize;
+        // SAFETY: our window shows another program's window; DWM owns the thumbnail until unregistered.
+        if unsafe { DwmRegisterThumbnail(hwnd, w, &mut id) } < 0 {
+            id = 0;
+        }
+        let mut r = RECT::default();
+        // SAFETY: plain queries on another program's window.
+        let minimized = unsafe { IsIconic(w) != 0 || GetClientRect(w, &mut r) == 0 };
+        let size = if minimized || r.right <= 0 || r.bottom <= 0 {
+            let mut s = SIZE::default();
+            // SAFETY: a thumbnail of ours and an out-pointer.
+            if id != 0 && unsafe { DwmQueryThumbnailSourceSize(id, &mut s) } >= 0 { (s.cx, s.cy) } else { (1, 1) }
+        } else {
+            (r.right, r.bottom)
+        };
+        client_only.push(!minimized);
+        thumbs.push(id);
+        sizes.push(size);
+    }
+    let screen = Rect::new(monitor.left, monitor.top, monitor.right - monitor.left, monitor.bottom - monitor.top);
+    let Some(layout) = preview::layout(dpi, &sizes, button, bar_top, screen) else {
+        unregister(&thumbs);
+        return false;
+    };
+    let f = layout.frame;
+    let frame = Rect::new(layout.window.x + f.x, layout.window.y + f.y, f.w, f.h);
+    let Some(glass) = crate::glass::glass_at(bar, frame, &monitor, color, clear) else {
+        unregister(&thumbs);
+        return false;
+    };
+    let side = layout.geo.icon;
+    let icons = windows
+        .iter()
+        .map(|&w| with_app(|app| app.classic_window_picture(w as u64, side)).flatten().or_else(|| window_list::small_icon_at(w, side)))
+        .collect();
+    let in_front = window_list::active_window();
+    let front = windows.iter().map(|&w| w == in_front).collect();
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.pending = None;
+        s.open = Some(Open {
+            task,
+            windows,
+            thumbs,
+            client_only,
+            layout,
+            titles,
+            icons,
+            front,
+            glass,
+            under: None,
+            held: None,
+            on_button: true,
+            on_previews: false,
+            tracking: false,
+            fade_at: Instant::now(),
+            fading_out: false,
+            alpha: if faded { 0 } else { 255 },
+        })
+    });
+    paint(hwnd);
+    // SAFETY: our own window, shown without taking the focus, above the bar; the fade's timer.
+    unsafe {
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if faded {
+            SetTimer(hwnd, FADE, crate::bar::MOTION_MS, None);
+        }
+    }
+    true
+}
+
+/// Takes the previews away at once (a press on the bar, a window brought forward from them).
+pub fn close() {
+    let (hwnd, open) = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.pending = None;
+        (s.hwnd, s.open.take())
+    });
+    if hwnd.is_null() {
+        return;
+    }
+    // SAFETY: our own window and its timers.
+    unsafe {
+        KillTimer(hwnd, SHOW);
+        KillTimer(hwnd, HIDE);
+        KillTimer(hwnd, FADE);
+        if let Some(o) = open {
+            unregister(&o.thumbs);
+            if o.held.is_some() {
+                ReleaseCapture();
+            }
+            ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+fn unregister(thumbs: &[isize]) {
+    for &t in thumbs.iter().filter(|&&t| t != 0) {
+        // SAFETY: a thumbnail of ours.
+        unsafe { DwmUnregisterThumbnail(t) };
+    }
+}
+
+/// Paints the previews at their share now, and lays each window's thumbnail over its place.
+fn paint(hwnd: HWND) {
+    let Some((window, over_black, coverage, alpha)) = STATE.with(|s| {
+        let s = s.borrow();
+        let o = s.open.as_ref()?;
+        let shown: Vec<Shown> = (0..o.windows.len())
+            .map(|i| Shown { title: &o.titles[i], icon: o.icons[i].as_ref(), front: o.front[i] })
+            .collect();
+        let (w, h) = (o.layout.window.w, o.layout.window.h);
+        let pointer = o.pointer();
+        let draw = |fb: &mut Framebuffer| preview::paint(fb, &o.layout, &o.glass, &shown, pointer);
+        let coverage = crate::layered::coverage_of(w, h, draw);
+        let mut over_black = Framebuffer::new(w, h, 0xFF00_0000);
+        draw(&mut over_black);
+        Some((o.layout.window, over_black, coverage, o.alpha))
+    }) else {
+        return;
+    };
+    crate::layered::present_faded(hwnd, window, &over_black, &coverage, alpha);
+    thumbnails(alpha);
+}
+
+/// Lays each thumbnail over its place at the share `alpha`.
+fn thumbnails(alpha: u8) {
+    STATE.with(|s| {
+        let s = s.borrow();
+        let Some(o) = s.open.as_ref() else { return };
+        for ((&t, e), &client_only) in o.thumbs.iter().zip(&o.layout.entries).zip(&o.client_only) {
+            if t == 0 {
+                continue;
+            }
+            let p = e.picture;
+            let props = DWM_THUMBNAIL_PROPERTIES {
+                dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY,
+                rcDestination: RECT { left: p.x, top: p.y, right: p.right(), bottom: p.bottom() },
+                opacity: alpha,
+                fVisible: 1,
+                fSourceClientAreaOnly: i32::from(client_only),
+                ..Default::default()
+            };
+            // SAFETY: a thumbnail of ours and its properties.
+            unsafe { DwmUpdateThumbnailProperties(t, &props) };
+        }
+    });
+}
+
+/// The whole window and its thumbnails at the share `alpha`.
+fn set_alpha(hwnd: HWND, alpha: u8) {
+    crate::layered::fade(hwnd, alpha);
+    thumbnails(alpha);
+}
+
+/// One step of a fade; the end of a fade out takes the previews away.
+fn fade_step(hwnd: HWND) {
+    let step = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let o = s.open.as_mut()?;
+        let ms = o.fade_at.elapsed().as_millis().min(10_000) as u32;
+        let alpha = if o.fading_out { preview::fade_out(ms) } else { preview::fade_in(ms) };
+        o.alpha = alpha;
+        Some((alpha, if o.fading_out { alpha == 0 } else { alpha == 255 }, o.fading_out))
+    });
+    let Some((alpha, done, out)) = step else {
+        // SAFETY: our own window's timer.
+        unsafe { KillTimer(hwnd, FADE) };
+        return;
+    };
+    if done && out {
+        close();
+        return;
+    }
+    set_alpha(hwnd, alpha);
+    if done {
+        // SAFETY: our own window's timer.
+        unsafe { KillTimer(hwnd, FADE) };
+    }
+}
+
+impl Open {
+    /// The pointer as the previews show it: the entry it is on (while the button is held, the one
+    /// it went down on, pressed while the pointer is still on that part).
+    fn pointer(&self) -> Pointer {
+        match self.held {
+            Some((entry, on_close)) => Pointer { entry: Some(entry), on_close, down: self.under == self.held },
+            None => Pointer { entry: self.under.map(|u| u.0), on_close: self.under.is_some_and(|u| u.1), down: false },
+        }
+    }
+}
+
+/// The pointer is at (x, y) on the previews (None: it left them).
+fn pointer_at(hwnd: HWND, at: Option<(i32, i32)>) {
+    let changed = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let o = s.open.as_mut()?;
+        o.on_previews = at.is_some();
+        let before = o.pointer();
+        o.under = at.and_then(|(x, y)| preview::entry_at(&o.layout, x, y));
+        Some(o.pointer() != before)
+    });
+    if changed == Some(true) {
+        paint(hwnd);
+    }
+}
+
+/// The left button went down (true) or up on the previews.
+fn button(hwnd: HWND, down: bool) {
+    let act = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let o = s.open.as_mut()?;
+        if down {
+            o.held = o.under;
+            return None;
+        }
+        let held = o.held.take()?;
+        (o.under == Some(held)).then(|| (o.windows[held.0], held.1, o.windows.len()))
+    });
+    // SAFETY: our own window's capture.
+    unsafe {
+        if down {
+            SetCapture(hwnd);
+        } else {
+            ReleaseCapture();
+        }
+    }
+    match act {
+        // The close button: the window is asked to close; its entry goes (the previews with the last).
+        Some((w, true, n)) => {
+            window_list::window_command(w, WindowCommand::Close);
+            if n <= 1 {
+                close();
+            } else {
+                let task = STATE.with(|s| s.borrow().open.as_ref().map(|o| o.task));
+                if let Some(task) = task {
+                    without(task, w);
+                }
+            }
+        }
+        Some((w, false, _)) => {
+            close();
+            window_list::activate(w);
+        }
+        None => paint(hwnd),
+    }
+}
+
+/// The previews of button `task` again, without window `gone` (asked to close), at once.
+fn without(task: usize, gone: HWND) {
+    let kept: Vec<HWND> =
+        STATE.with(|s| s.borrow().open.as_ref().map(|o| o.windows.iter().copied().filter(|&w| w != gone).collect())).unwrap_or_default();
+    if open(task, kept, false) {
+        STATE.with(|s| {
+            if let Some(o) = s.borrow_mut().open.as_mut() {
+                o.on_previews = true;
+            }
+        });
+    }
+}
+
+/// The previews' window procedure.
+pub unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+        WM_TIMER if wparam == SHOW => {
+            // SAFETY: our own window's timer.
+            unsafe { KillTimer(hwnd, SHOW) };
+            let rested = STATE.with(|s| s.borrow().pending);
+            if let Some(t) = rested.filter(|&t| crate::bar::resting_task() == Some(t)) {
+                show(t);
+            }
+            return 0;
+        }
+        WM_TIMER if wparam == HIDE => {
+            // SAFETY: our own window's timers.
+            unsafe {
+                KillTimer(hwnd, HIDE);
+                SetTimer(hwnd, FADE, crate::bar::MOTION_MS, None);
+            }
+            STATE.with(|s| {
+                if let Some(o) = s.borrow_mut().open.as_mut() {
+                    o.fading_out = true;
+                    o.fade_at = Instant::now();
+                }
+            });
+            return 0;
+        }
+        WM_TIMER if wparam == FADE => {
+            fade_step(hwnd);
+            return 0;
+        }
+        WM_MOUSEMOVE => {
+            let tracking = STATE.with(|s| s.borrow_mut().open.as_mut().map(|o| std::mem::replace(&mut o.tracking, true)));
+            if tracking == Some(false) {
+                let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                // SAFETY: a valid request on our own window.
+                unsafe { TrackMouseEvent(&mut t) };
+            }
+            stay(hwnd);
+            let (x, y) = point(lparam);
+            pointer_at(hwnd, Some((x, y)));
+            return 0;
+        }
+        WM_MOUSELEAVE => {
+            let on_button = STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                let o = s.open.as_mut()?;
+                o.tracking = false;
+                Some(o.on_button)
+            });
+            pointer_at(hwnd, None);
+            if on_button == Some(false) {
+                // SAFETY: our own window's timer.
+                unsafe { SetTimer(hwnd, HIDE, preview::HIDE_AFTER_MS, None) };
+            }
+            return 0;
+        }
+        WM_LBUTTONDOWN => {
+            button(hwnd, true);
+            return 0;
+        }
+        WM_LBUTTONUP => {
+            button(hwnd, false);
+            return 0;
+        }
+        WM_CAPTURECHANGED => {
+            STATE.with(|s| {
+                if let Some(o) = s.borrow_mut().open.as_mut() {
+                    o.held = None;
+                }
+            });
+        }
+        _ => {}
+    }
+    // SAFETY: default handling.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}

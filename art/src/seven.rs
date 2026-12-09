@@ -209,6 +209,20 @@ pub(crate) const ENTRIES: &[Entry] = &[
     // part 1), its face, margins 2; 1034 7x70 (part 3), an entry, 5 states of 14, margins 3, 3, 3, 6.
     seven("seven/stack-list-1045-pm", include_bytes!("../assets/seven/stack-list-1045-pm.rgba")),
     seven("seven/stack-list-hot-1034-pm", include_bytes!("../assets/seven/stack-list-hot-1034-pm.rgba")),
+    // Aero's previews of a button's windows (TaskbandExtendedUI, Windows 7 Ultimate SP1's
+    // aero.msstyles; `core::seven::preview`), premultiplied as stored: 1032 13x169 (part 1), the
+    // frame over the glass, margins 6, 6, 39, 6; 1033 56x65 (part 2), its shadow, margins 20, 24,
+    // 20, 24; 1035 6x6 (part 5), a picture's border, margins 2, 3, 2, 3; 966 13x104 (part 12), the
+    // close button, 8 states of 13, margins 2, 2, 5, 7; its cross at 96, 120, 144 and 192 DPI
+    // (1040 8x64, 1041 10x80, 1042 12x96, 1043 16x128; 8 states). A window's entry is 1034 above.
+    seven("seven/preview-frame-1032-pm", include_bytes!("../assets/seven/preview-frame-1032-pm.rgba")),
+    seven("seven/preview-shadow-1033-pm", include_bytes!("../assets/seven/preview-shadow-1033-pm.rgba")),
+    seven("seven/preview-border-1035-pm", include_bytes!("../assets/seven/preview-border-1035-pm.rgba")),
+    seven("seven/preview-close-966-pm", include_bytes!("../assets/seven/preview-close-966-pm.rgba")),
+    seven("seven/preview-close-glyph-96-pm", include_bytes!("../assets/seven/preview-close-glyph-96-pm.rgba")),
+    seven("seven/preview-close-glyph-120-pm", include_bytes!("../assets/seven/preview-close-glyph-120-pm.rgba")),
+    seven("seven/preview-close-glyph-144-pm", include_bytes!("../assets/seven/preview-close-glyph-144-pm.rgba")),
+    seven("seven/preview-close-glyph-192-pm", include_bytes!("../assets/seven/preview-close-glyph-192-pm.rgba")),
     // 9x92 (SearchBox part 1, 864): the Start menu's search box with its light ring, 4 states of 23
     // (the fourth: the box with the caret, as the menu opens), margins 3, 5, 5, 5 (brief 120, step 5).
     seven("seven/menu-search-box-864-pm", include_bytes!("../assets/seven/menu-search-box-864-pm.rgba")),

@@ -86,6 +86,17 @@ unsafe extern "system" fn shown(
 thread_local! {
     /// The magnifier (in a host window never shown) and the bar it leaves out; null until made.
     static MAGNIFIER: Cell<(HWND, HWND)> = const { Cell::new((null_mut(), null_mut())) };
+    /// Another of our windows the glass never shows (Windows 7's previews, which stand over the
+    /// bar's top rows with their shadow: DWM's glass showed no window above it).
+    static ALSO_OUT: Cell<HWND> = const { Cell::new(null_mut()) };
+}
+
+/// Leaves `hwnd` out of every glass read from now on, as the bar is.
+pub fn leave_out(hwnd: HWND) {
+    ALSO_OUT.set(hwnd);
+    // The filter is set again at the next read.
+    let (mag, _) = MAGNIFIER.get();
+    MAGNIFIER.set((mag, null_mut()));
 }
 
 /// The screen's `r` without the window `bar`, read through Windows' magnifier. None: the
@@ -140,9 +151,10 @@ fn behind(bar: HWND, r: Rect) -> Option<Framebuffer> {
         MAGNIFIER.set((mag, null_mut()));
     }
     if left_out != bar {
-        let mut out = [bar];
-        // SAFETY: `mag` is our magnifier; `out` holds one window.
-        if unsafe { MagSetWindowFilterList(mag, MW_FILTERMODE_EXCLUDE, 1, out.as_mut_ptr()) } == 0 {
+        let mut out = [bar, ALSO_OUT.get()];
+        let count = if out[1].is_null() { 1 } else { 2 };
+        // SAFETY: `mag` is our magnifier; `out` holds `count` windows.
+        if unsafe { MagSetWindowFilterList(mag, MW_FILTERMODE_EXCLUDE, count, out.as_mut_ptr()) } == 0 {
             log("Aero: the magnifier would not leave the bar out");
             return None;
         }
@@ -193,6 +205,21 @@ pub fn glass_for(
     let glass = reflected(glass::glass(&around, bar.x - at.x, bar.y - at.y, bar.w, bar.h, &color));
     *last = Some(Backdrop { bar, color, around, glass: glass.clone(), fresh: true });
     Some(glass)
+}
+
+/// The glass behind `r` (screen pixels: a preview's frame) on `monitor`, the bar `bar` and the
+/// window `leave_out` was given unseen, its reflection laid; with Enable transparency cleared
+/// (`clear` false) one opaque colour. None: the screen could not be read.
+pub fn glass_at(bar: HWND, r: Rect, monitor: &RECT, color: Colorization, clear: bool) -> Option<Framebuffer> {
+    let monitor = rect(monitor);
+    let mut g = if clear {
+        let at = reach(r, monitor);
+        glass::glass(&behind(bar, at)?, r.x - at.x, r.y - at.y, r.w, r.h, &color)
+    } else {
+        Framebuffer::new(r.w.max(0), r.h.max(0), color.opaque())
+    };
+    glass::reflect(&mut g, r.x - monitor.x, r.y - monitor.y, monitor.w, monitor.h);
+    Some(g)
 }
 
 /// Whether the screen behind the bar window `hwnd` changed since the glass was made.

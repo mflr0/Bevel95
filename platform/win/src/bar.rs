@@ -768,6 +768,16 @@ impl App {
         }
     }
 
+    /// The bar's top on the screen, as last placed.
+    pub fn bar_top(&self) -> i32 {
+        self.placed.top
+    }
+
+    /// The classic picture Bevel95 shows for window `id`, `n` square, if it has one for it.
+    pub fn classic_window_picture(&self, id: u64, n: i32) -> Option<Icon> {
+        self.classic_of(id).map(|kind| self.classic_picture(kind, n))
+    }
+
     /// The picture Bevel95 shows for a window of `kind`, `n` square: the look's classic one, or
     /// under XP's and 7's styles their own (`style_pictures`, 2026-12-03).
     fn classic_picture(&self, kind: window_icons::ClassicWindow, n: i32) -> Icon {
@@ -1034,6 +1044,7 @@ pub fn run() -> u32 {
         other(register_class(instance, tip::TIP_CLASS, Some(tip::tip_proc)));
         other(register_class(instance, volume_popup::VOLUME_CLASS, Some(volume_popup::volume_proc)));
         other(register_class(instance, crate::tray_box::TRAY_BOX_CLASS, Some(crate::tray_box::box_proc)));
+        other(register_class(instance, crate::preview::PREVIEW_CLASS, Some(crate::preview::preview_proc)));
         other(register_class(instance, desktop::DESKTOP_CLASS, Some(desktop::desktop_proc)));
         let class = wide(BAR_CLASS);
         let title = wide("Bevel95");
@@ -1999,7 +2010,21 @@ fn set_pointer(bar: HWND, now: Option<bevel_core::paint::PointerPart>) {
         glow_step(bar, true);
         // SAFETY: our own window.
         unsafe { InvalidateRect(bar, null(), 0) };
+        crate::preview::pointer_on(match now {
+            Some(bevel_core::paint::PointerPart::Task(t)) => Some(t),
+            _ => None,
+        });
     }
+}
+
+/// The running program's button the pointer rests on, for its previews (`preview.rs`): none while
+/// the button is held or dragged, or a menu is open.
+pub fn resting_task() -> Option<usize> {
+    with_app(|app| match app.pointer {
+        Some(bevel_core::paint::PointerPart::Task(t)) if !app.pointer_down && !app.seven_dragging() && app.menus.is_empty() => Some(t),
+        _ => None,
+    })
+    .flatten()
 }
 
 /// The 7 style's parts lighting up or going out one step on (`started`: the pointer moved to
@@ -2851,7 +2876,12 @@ fn click_task(bar: HWND, index: usize) {
             window_list::activate(id as HWND);
             with_app(|app| app.activated = Some((id, Instant::now())));
         }
-        Click::OpenList => popup::open_window_list(bar, index),
+        // Aero shows the stack's previews (`preview.rs`), Windows 7 Basic and the classic looks the list.
+        Click::OpenList => {
+            if !crate::preview::show(index) {
+                popup::open_window_list(bar, index);
+            }
+        }
     }
 }
 
@@ -5170,6 +5200,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_LBUTTONDOWN => {
             forget_tray_press();
+            crate::preview::close();
             crate::tray_box::forget_drag();
             set_pointer_down(bar, true);
             // The window in front at the press, read before anything closes (closing Quick
@@ -5583,6 +5614,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_RBUTTONDOWN => {
             forget_tray_press();
+            crate::preview::close();
             crate::find_window::close_for_a_press();
             close_flyout(bar);
             popup::close(false);
