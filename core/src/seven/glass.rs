@@ -151,6 +151,33 @@ pub fn reflect(glass: &mut Framebuffer, x0: i32, y0: i32, screen_w: i32, screen_
     }
 }
 
+/// DWM's reflection over a window's glass (measured 2026-12-09 on glass sheets: six windows on a
+/// 3024x1608 screen, two on a 1920x1080 one, within half a unit rms): the bar's picture stretched
+/// over the screen as for the bar, but moved across by an eighth of the window centre's distance
+/// from the screen's middle, read between its pixels (bilinear) and at 0.9 of its alpha. For a
+/// window whose middle is column `centre` of a `screen_w` x `screen_h` screen: at each screen
+/// pixel, the grey times its alpha (0..255) and the alpha (0..1) to lay over the glass.
+pub fn window_reflection(centre: f32, screen_w: i32, screen_h: i32) -> impl Fn(i32, i32) -> (f32, f32) {
+    let tex = REFLECTION.bytes();
+    let (sw, sh) = (screen_w.max(1) as f32, screen_h.max(1) as f32);
+    let shift = (centre - sw / 2.0) / 8.0;
+    let at = move |u: i32, v: i32| {
+        let i = 2 * (v.clamp(0, REFLECTION_H - 1) * REFLECTION_W + u.clamp(0, REFLECTION_W - 1)) as usize;
+        let a = f32::from(tex[i + 1]) / 255.0;
+        (f32::from(tex[i]) * a, a)
+    };
+    move |x: i32, y: i32| {
+        let u = (x as f32 - shift) * REFLECTION_W as f32 / sw - 0.5;
+        let v = y as f32 * REFLECTION_H as f32 / sh - 0.5;
+        let (u0, v0) = (u.floor(), v.floor());
+        let (fu, fv) = (u - u0, v - v0);
+        let (u0, v0) = (u0 as i32, v0 as i32);
+        let (p, q, r, s) = (at(u0, v0), at(u0 + 1, v0), at(u0, v0 + 1), at(u0 + 1, v0 + 1));
+        let mix = |p: f32, q: f32, r: f32, s: f32| ((p * (1.0 - fu) + q * fu) * (1.0 - fv) + (r * (1.0 - fu) + s * fu) * fv) * 0.9;
+        (mix(p.0, q.0, r.0, s.0), mix(p.1, q.1, r.1, s.1))
+    }
+}
+
 /// The glass of a `w` x `h` region whose top-left is (`x0`, `y0`) in `behind`, the screen's
 /// pixels around it: `behind` should reach `REACH_X` columns and `REACH_Y` rows past the region
 /// wherever the screen goes on (past `behind`'s own edges its edge pixels repeat, as Windows

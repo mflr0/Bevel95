@@ -9,7 +9,7 @@
 //! shortcut: Bevel95's own windows by the bar (a tooltip, the Start menu) are blurred into its top
 //! rows, where Windows 7 left windows above the bar out; upgrade by leaving them out too.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
 
@@ -96,15 +96,26 @@ struct Mag {
 thread_local! {
     /// The magnifier; null until made.
     static MAGNIFIER: Cell<Mag> = const { Cell::new(Mag { host: null_mut(), mag: null_mut(), left_out: null_mut(), size: (0, 0) }) };
-    /// Another of our windows the glass never shows (Windows 7's previews, which stand over the
-    /// bar's top rows with their shadow: DWM's glass showed no window above it).
-    static ALSO_OUT: Cell<HWND> = const { Cell::new(null_mut()) };
+    /// Our other windows the glass never shows (Windows 7's previews and box of hidden icons,
+    /// which stand over the bar's top rows with their shadow: DWM's glass showed no window above it).
+    static ALSO_OUT: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Leaves `hwnd` out of every glass read from now on, as the bar is.
 pub fn leave_out(hwnd: HWND) {
-    ALSO_OUT.set(hwnd);
+    ALSO_OUT.with_borrow_mut(|out| {
+        if !out.contains(&hwnd) {
+            out.push(hwnd);
+        }
+    });
     // The filter is set again at the next read.
+    MAGNIFIER.set(Mag { left_out: null_mut(), ..MAGNIFIER.get() });
+}
+
+/// Takes `hwnd` off the windows left out (before it is destroyed: the magnifier refuses a list
+/// that names a window gone).
+pub fn let_in(hwnd: HWND) {
+    ALSO_OUT.with_borrow_mut(|out| out.retain(|&w| w != hwnd));
     MAGNIFIER.set(Mag { left_out: null_mut(), ..MAGNIFIER.get() });
 }
 
@@ -160,10 +171,9 @@ fn behind(bar: HWND, r: Rect) -> Option<Framebuffer> {
         }
     }
     if m.left_out != bar {
-        let mut out = [bar, ALSO_OUT.get()];
-        let count = if out[1].is_null() { 1 } else { 2 };
-        // SAFETY: `m.mag` is our magnifier; `out` holds `count` windows.
-        if unsafe { MagSetWindowFilterList(m.mag, MW_FILTERMODE_EXCLUDE, count, out.as_mut_ptr()) } == 0 {
+        let mut out: Vec<HWND> = std::iter::once(bar).chain(ALSO_OUT.with_borrow(|o| o.clone())).collect();
+        // SAFETY: `m.mag` is our magnifier; `out` holds that many windows.
+        if unsafe { MagSetWindowFilterList(m.mag, MW_FILTERMODE_EXCLUDE, out.len() as i32, out.as_mut_ptr()) } == 0 {
             log("Aero: the magnifier would not leave the bar out");
             MAGNIFIER.set(m);
             return None;
@@ -219,15 +229,19 @@ pub fn glass_for(
 /// window `leave_out` was given unseen, its reflection laid; with Enable transparency cleared
 /// (`clear` false) one opaque colour. None: the screen could not be read.
 pub fn glass_at(bar: HWND, r: Rect, monitor: &RECT, color: Colorization, clear: bool) -> Option<Framebuffer> {
+    let mut g = bare_glass_at(bar, r, monitor, color, clear)?;
     let monitor = rect(monitor);
-    let mut g = if clear {
-        let at = reach(r, monitor);
-        glass::glass(&behind(bar, at)?, r.x - at.x, r.y - at.y, r.w, r.h, &color)
-    } else {
-        Framebuffer::new(r.w.max(0), r.h.max(0), color.opaque())
-    };
     glass::reflect(&mut g, r.x - monitor.x, r.y - monitor.y, monitor.w, monitor.h);
     Some(g)
+}
+
+/// `glass_at` without the reflection (a flyout's frame lays its own: `seven::flyout`).
+pub fn bare_glass_at(bar: HWND, r: Rect, monitor: &RECT, color: Colorization, clear: bool) -> Option<Framebuffer> {
+    if !clear {
+        return Some(Framebuffer::new(r.w.max(0), r.h.max(0), color.opaque()));
+    }
+    let at = reach(r, rect(monitor));
+    Some(glass::glass(&behind(bar, at)?, r.x - at.x, r.y - at.y, r.w, r.h, &color))
 }
 
 /// Whether the screen behind the bar window `hwnd` changed since the glass was made.

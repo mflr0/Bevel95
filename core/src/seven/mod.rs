@@ -31,6 +31,7 @@
 //!
 //! The Start menu is in [`menu`].
 
+pub mod flyout;
 pub mod glass;
 pub mod menu;
 pub mod overflow;

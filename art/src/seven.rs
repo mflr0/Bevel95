@@ -98,6 +98,20 @@ pub(crate) const ENTRIES: &[Entry] = &[
     // aero.msstyles' STREAM 971 (the DWM atlas, 1357x780) at DWMWindow part 40's rectangle
     // (555, 0, 1357, 604); every pixel of it is a grey (red = green = blue), kept once.
     seven("seven/glass-reflection", include_bytes!("../assets/seven/glass-reflection.ga")),
+    // 79x80, four bytes a pixel, one file per DPI (96, 120, 144, 168, 192): DWM's frame and shadow
+    // round an active captionless window with a sizing border (Windows 7's flyouts), measured over
+    // black and white on Windows 7 Ultimate SP1 (2026-12-09) as a nine-grid (margins 13, 12, 17,
+    // 19 round the window's corner squares of 24): per pixel the background's share, the glass's,
+    // a colour added (0..255), and a flag byte (128: the reflection lies over it; 0..127: its
+    // share of the white glow, in 127ths).
+    seven("seven/dwm-frame-96", include_bytes!("../assets/seven/dwm-frame-96.bin")),
+    seven("seven/dwm-frame-120", include_bytes!("../assets/seven/dwm-frame-120.bin")),
+    seven("seven/dwm-frame-144", include_bytes!("../assets/seven/dwm-frame-144.bin")),
+    seven("seven/dwm-frame-168", include_bytes!("../assets/seven/dwm-frame-168.bin")),
+    seven("seven/dwm-frame-192", include_bytes!("../assets/seven/dwm-frame-192.bin")),
+    // 228x175 alphas: the glow of a frame's top corners, aero.msstyles' DWM atlas, DWMWindow part
+    // 34's first picture.
+    seven("seven/dwm-glow-34", include_bytes!("../assets/seven/dwm-glow-34.a")),
     // 31x87 and 55x87 premultiplied as stored (TrayNotify::Toolbar part 1, picture 1061, and
     // TrayNotify::Clock, picture 1060; sizing margins 2, 2, 14, 14; Aero and Windows 7 Basic
     // alike): the box under a notification icon and the clock, 3 states of 29 rows (normal:

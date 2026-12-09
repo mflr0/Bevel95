@@ -2585,3 +2585,38 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
 - Timings (150%): the previews show 500 ms after the pointer came onto the button, fade in over 120 ms (0, .47,
   .70, .87, .97, 1 at 24 ms steps); once the pointer left the button and the previews they stay 500 ms, then fade
   out over about 150 ms (1, .97, .87, .58, .30, .12, 0 at 24 ms steps).
+
+## Windows 7's flyouts' Aero frame and the Aero box of hidden icons (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/flyout.rs`, `overflow.rs`)
+
+- Sources: the Windows 7 VM's captures at 96, 120, 144, 168 and 192 DPI (1920x1080 and 3024x1608), active
+  captionless test windows with a sizing border (100 to 500 rows high) and the box of hidden icons with one and
+  five icons, each over a black and a white desktop and over glass sheets (windows whose whole client is glass)
+  of known pixels; aero.msstyles' DWM atlas (STREAM 971). The core's frame equals the eight boxes' captures within
+  0.20 of a unit on average, more than 2 off on at most 7 pixels, the worst 6 (a bottom corner at 96 DPI).
+- The frame: 8, 9, 11, 12, 13 pixels each side at the five DPIs; from outside a dark line (glass 0.197, nothing
+  added), a light line (glass 0.197 and 204 added), the glass, a light line (glass 0.43, 144 added), a dark line
+  (glass 0.427, 14 added). Its corners and the shadow round it (13, 12, 17, 19 pixels left, top, right, bottom,
+  the same at every DPI) as a nine-grid of DWM's pixels per DPI (`art/assets/seven/dwm-frame-*.bin`: the
+  background's share, the glass's, the colour added and a flag byte), the window's corners 24 square.
+- The reflection over a window's glass (and its light lines, not its dark ones): DWMWindow part 40 stretched over
+  the screen as for the bar, moved across by an eighth of the window centre's distance from the screen's middle
+  (`u = (x - (cx - SW / 2) / 8) * 802 / SW - 0.5`, `v = y * 604 / SH - 0.5`), read bilinear, at 0.9 of its alpha.
+  Within half a unit rms on eight glass sheets (six at 3024x1608, two at 1920x1080). No parallax down.
+- The white over the same: `1 - (1 - glow) * (1 - band)`, the glow DWMWindow part 34's first picture (228x175
+  alphas) at 0.75, unscaled from each top corner (the left one on the left half, mirrored on the right half), the
+  band part 43's first picture (118 rows) stretched linearly from row `B - 1` down to row `(H + 2B - 5) / 4`, its
+  last two rows (3, 3) under it. The bottom corners' pixels each take their own share (most all of it, the outer
+  light arc none, two pixels about half).
+- PROVISIONAL: on windows taller than about 250 rows the band's last rows are up to 10 darker than Windows' (a
+  500-row window at 168 DPI); the box is never that tall.
+- The box (100 / 125 / 150 / 175 / 200%): the face as the Basic box's (white; the cells twice the notification
+  icon, as many columns as the square root rounded up; 8 columns left of the cells, 10 right, 7 rows above and 7
+  below, at every scale), at least as wide as the link and 31 (the link 66 / 79 / 96 / 113 / 128 wide), the cells
+  centred in it (the half to the left); the Customize band 43 / 48 / 53 / 58 / 60 rows, the link's ink 17 / 19 /
+  21 / 22 / 23 rows down it and one column right of the link's centred place. Faces measured: one icon 97x89,
+  110x102, 127x115, 144x128, 159x138; five icons 114x121, 138x142, 162x163, -, 210x202.
+- Its window is the face and the frame (one icon at 100%: 113x105), centred on the arrow's picture, its bottom
+  8 / 10 / 12 / 14 / 16 rows above the bar's top. The Basic box keeps its one-pixel frame 646464 and its bottom row
+  on the row above the bar (the owner's capture at 100%).
+- Not matched yet: the link's letters (Windows' ClearType fringes differ from Bevel95's Segoe UI on 259 to 556
+  pixels of the link; its ink's place and size are Windows').
