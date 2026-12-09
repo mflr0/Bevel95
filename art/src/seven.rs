@@ -335,4 +335,20 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/icon-media-player-24", include_bytes!("../assets/seven/icon-media-player-24.rgba")),
     seven("seven/icon-media-player-32", include_bytes!("../assets/seven/icon-media-player-32.rgba")),
     seven("seven/icon-media-player-48", include_bytes!("../assets/seven/icon-media-player-48.rgba")),
+    // A Jump List's face: StartPanelPriv part 12 (779, 1x149, margins 0, 0, 9, 9; opaque).
+    seven("seven/jump-face-779-pm", include_bytes!("../assets/seven/jump-face-779-pm.rgba")),
+    // Its entries' pictures: imageres.dll 5100 (unpin), 5101 (pin), 5102 (close window); 16, 20,
+    // 24, 32, straight.
+    seven("seven/jump-unpin-16", include_bytes!("../assets/seven/jump-unpin-16.rgba")),
+    seven("seven/jump-unpin-20", include_bytes!("../assets/seven/jump-unpin-20.rgba")),
+    seven("seven/jump-unpin-24", include_bytes!("../assets/seven/jump-unpin-24.rgba")),
+    seven("seven/jump-unpin-32", include_bytes!("../assets/seven/jump-unpin-32.rgba")),
+    seven("seven/jump-pin-16", include_bytes!("../assets/seven/jump-pin-16.rgba")),
+    seven("seven/jump-pin-20", include_bytes!("../assets/seven/jump-pin-20.rgba")),
+    seven("seven/jump-pin-24", include_bytes!("../assets/seven/jump-pin-24.rgba")),
+    seven("seven/jump-pin-32", include_bytes!("../assets/seven/jump-pin-32.rgba")),
+    seven("seven/jump-close-16", include_bytes!("../assets/seven/jump-close-16.rgba")),
+    seven("seven/jump-close-20", include_bytes!("../assets/seven/jump-close-20.rgba")),
+    seven("seven/jump-close-24", include_bytes!("../assets/seven/jump-close-24.rgba")),
+    seven("seven/jump-close-32", include_bytes!("../assets/seven/jump-close-32.rgba")),
 ];

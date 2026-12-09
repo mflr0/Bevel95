@@ -713,6 +713,11 @@ fn nine(fb: &mut Framebuffer, pic: Pic, state: i32, r: Rect, m: (i32, i32, i32, 
     }
 }
 
+/// A program row under the pointer (795, state 2) over `r`: a Jump List's entry has it too.
+pub(super) fn hot_row(fb: &mut Framebuffer, r: Rect) {
+    nine(fb, ROW_HOT, 2, r, (3, 3, 3, 3), 1);
+}
+
 /// Lays state `state` of `pic` at its own size with its top left at (x, y).
 fn at_size(fb: &mut Framebuffer, pic: Pic, state: i32, x: i32, y: i32) {
     for sy in 0..pic.h {

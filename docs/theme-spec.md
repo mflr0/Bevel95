@@ -2645,3 +2645,39 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
 - The right column's names and Shut down's in white on the glass as Windows draws letters there (grayscale, one
   share a pixel: `Font::draw_composited`); the left pane's as Basic's.
 - Not matched yet: the glass is read once as the menu opens (Windows' follows what changes behind it).
+
+## Windows 7's Jump List (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/jump.rs`)
+
+- Sources: the Windows 7 VM at 96 DPI (1920x1080): the Jump Lists of Internet Explorer (pinned, closed and open),
+  Windows Media Player and Windows PowerShell (not pinned), each over a black and a white desktop, each entry under
+  the pointer; films of the opening and the closing; aero.msstyles and imageres.dll. At 120, 144, 168 and 192 DPI:
+  Notepad (open, not pinned), Windows Media Player, and pinned shortcuts named with 53, 80 and 102 characters,
+  each entry under the pointer; a film of the opening at 192. The core's faces equal Windows' within 1 on 98.2 to
+  99.4% of their pixels at every scale (96 DPI: 16,703 of 16,872), the rest letters (18 at most), the program's own
+  picture left out.
+- Entries (what Windows 7 gives every program): its name (starts it again: its pinned shortcut, else its program
+  file), "Pin this program to taskbar" or "Unpin this program from taskbar", and while it has windows "Close
+  window" (one) or "Close all windows". A program's own lists (Tasks, recent files) are not shown.
+- Below, q is the scale in quarters (4 at 96 DPI, 8 at 192). The face: StartPanelPriv part 12 (picture 779, 1x149,
+  margins 9 above and below), its middle stretched at each row's centre. The entries 20, 24, 29, 34, 36 rows high
+  at 96..192 DPI; the first 6, 5, 5, 5, 5 rows down the face; each next one 22, 26.5, 31.5, 36.5, 38.5 rows further,
+  its place rounded up (Notepad's three at 192: rows 5, 44, 82); the last one 6 rows above the face's bottom. Under
+  the pointer the Start menu's program row (795, state 2, margins 3) from 7 columns in to 6 from the right, at every
+  scale.
+- The pictures 4 q square. The program's (the first entry's) 9 columns in, centred in the entry's rows (the half
+  row dropped). The others (imageres.dll 5101 pin, 5100 unpin, 5102 close) 13 - q columns in, q / 2 rows down the
+  entry (rounded up); at 168 DPI the 32 taken to 28 to the nearest pixel (exact).
+- The letters Segoe UI 9 pt (12, 15, 18, 21, 24 px) in black from 15 + 4 q columns in, their cell 2 rows down the
+  entry, smoothed in grey: the same letters as ClearType's, each pixel's share of black by the sum of its three
+  ClearType levels (0..18: 0, 8, 18, 28, 46, 62, 74, 83, 92, 113, 122, 139, 159, 173, 190, 214, 228, 241, 255 of
+  255; within 1 on average on 12,000 pixels of letters, up to 18 on a few).
+- The face 15 + 4 q + the longest line + 11 + 8 q wide, and with DWM's frame at least 230 pixels of 96 DPI, the
+  fraction dropped (faces of 269, 323, 378, 434 at 120..192 DPI: an open program not pinned has these). A line keeps
+  its first 63 characters; when it had more Windows draws "..." after them, past the width the face gives them
+  (names of 80 and 102 characters: faces of 645 and 859, and 753, at 144 and 192 DPI). No widest face.
+- Under Aero DWM's frame and shadow round the face (the flyouts' frame), the window 2 q rows above the bar (8..16);
+  centred on the slot (`overflow::place`), kept on the screen (Internet Explorer's at the screen's left edge).
+- Opening: the window fades in as it rises from 5 q rows below its place, 150 ms, 1 - (1 - t)^2 of the way;
+  closing: it fades out as it sinks, 1 - t^2. Each filmed frame is the window at one opacity a, 5 q (1 - a) rows
+  low, rounded (14 frames at 96 DPI; 40 (1 - a) at 192). Shift with the right-click opens the window menu instead.
+- PROVISIONAL: the Basic list (the box of hidden icons' 646464 frame, not captured).

@@ -1044,6 +1044,7 @@ pub fn run() -> u32 {
         other(register_class(instance, tip::TIP_CLASS, Some(tip::tip_proc)));
         other(register_class(instance, volume_popup::VOLUME_CLASS, Some(volume_popup::volume_proc)));
         other(register_class(instance, crate::tray_box::TRAY_BOX_CLASS, Some(crate::tray_box::box_proc)));
+        other(register_class(instance, crate::jump_list::JUMP_CLASS, Some(crate::jump_list::jump_proc)));
         other(register_class(instance, crate::preview::PREVIEW_CLASS, Some(crate::preview::preview_proc)));
         other(register_class(instance, desktop::DESKTOP_CLASS, Some(desktop::desktop_proc)));
         let class = wide(BAR_CLASS);
@@ -2100,6 +2101,47 @@ fn seven_extra_at(x: i32, y: i32) -> Option<SevenExtra> {
         app.ql.shortcuts.get(k).map(|s| SevenExtra::Pinned(s.path.display().to_string()))
     })
     .flatten()
+}
+
+/// Whether Shift is held now.
+fn shift_held() -> bool {
+    // SAFETY: a plain query.
+    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(i32::from(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT)) < 0 }
+}
+
+/// The program of Windows 7's slot under a point in the bar window, for its Jump List: a running
+/// program (pinned or not) or a pinned one that is not running.
+fn jump_program(x: i32, y: i32) -> Option<crate::jump_list::Program> {
+    let link_name = |link: &str| {
+        let file = std::path::Path::new(link).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        bevel_core::quick_launch::shortcut_tooltip(&file).to_string()
+    };
+    let links = with_app(|app| app.ql.shortcuts.iter().map(|s| s.path.display().to_string()).collect::<Vec<_>>()).unwrap_or_default();
+    if let Some(index) = task_at(x, y) {
+        let (key, label, windows, slot, icon) = with_app(|app| {
+            let g = app.groups.get(index)?;
+            let icon = app.group_style_picture(g, 32).or_else(|| crate::seven_store::picture(&g.key)).or_else(|| app.group_big_icon(g));
+            Some((g.key.clone(), g.label.clone(), g.windows.clone(), app.button_rect(index)?, icon))
+        })
+        .flatten()?;
+        let pinned = links.into_iter().find(|l| crate::seven_store::program_of(l).is_some_and(|p| p.eq_ignore_ascii_case(&key)));
+        let file = std::path::Path::new(&key).is_file().then(|| key.clone());
+        let name = match &pinned {
+            Some(link) => link_name(link),
+            None => file.as_deref().and_then(window_list::file_description).unwrap_or(label),
+        };
+        let start = pinned.clone().or_else(|| file.clone()).unwrap_or_default();
+        return Some(crate::jump_list::Program { name, icon, start, file, pinned, windows, slot });
+    }
+    let (link, slot) = with_app(|app| {
+        let layout = app.layout.as_ref()?;
+        let (x, y) = (app.bar_scale().old(x), app.bar_scale().old(y));
+        let k = layout.pinned.iter().position(|r| r.w > 0 && r.contains(x, y))?;
+        Some((links.get(k)?.clone(), app.on_screen(layout.pinned[k])))
+    })
+    .flatten()?;
+    let icon = crate::seven_store::picture_or_default(&link);
+    Some(crate::jump_list::Program { name: link_name(&link), icon, start: link.clone(), file: None, pinned: Some(link), windows: Vec::new(), slot })
 }
 
 /// The scroll arrow under a point in the bar window, if the arrows are showing.
@@ -5169,6 +5211,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             popup::close(false);
             volume_popup::close(false);
             crate::tray_box::close(false);
+            crate::jump_list::close();
             // Read after the menus closed: the program in front now is the one the person left.
             let front = window_list::active_window() as u64;
             with_app(|app| app.left_for_desktop = (front != 0).then_some(front));
@@ -5226,6 +5269,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             // The box of hidden icons likewise (brief 125); a press on the arrow opens it, and
             // a second press there only closes it (as the Start button's).
             let box_was_open = crate::tray_box::close(false);
+            crate::jump_list::close();
             let (x, y) = point(lparam);
             if on_tray_arrow(x, y) {
                 hide_tip(bar);
@@ -5595,6 +5639,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             popup::close(false);
             volume_popup::close(false);
             crate::tray_box::close(false);
+            crate::jump_list::close();
             let (x, y) = point(lparam);
             if let Some(key) = tray_icon_at(x, y) {
                 press_tray(bar, key, tray::Button::Middle);
@@ -5620,6 +5665,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             popup::close(false);
             volume_popup::close(false);
             crate::tray_box::close(false);
+            crate::jump_list::close();
             let (x, y) = point(lparam);
             match tray_icon_at(x, y) {
                 Some(key) => press_tray(bar, key, tray::Button::Right),
@@ -5650,6 +5696,13 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             if seven && matches!(seven_extra_at(x, y), Some(SevenExtra::ShowDesktop)) {
                 popup::open_seven_menu(bar, false, at.x, at.y);
+                return 0;
+            }
+            // Windows 7's Jump List on a program's slot; with Shift its window menu, as Windows 7.
+            if seven && !shift_held()
+                && let Some(program) = jump_program(x, y)
+            {
+                crate::jump_list::open(bar, program);
                 return 0;
             }
             match task_at(x, y) {
