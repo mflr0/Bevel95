@@ -50,6 +50,10 @@ pub struct Config {
     /// without the line: the look decides (`quick_launch::on_by_default`: 98 and 2000 yes, 95 no).
     /// Its line is written only when the person changes it.
     pub quick_launch: Option<bool>,
+    /// The look's mouse pointers over the whole screen while Bevel95 runs (`pointers = yes | no`;
+    /// `core::system_pointers`). `None`, a file without the line: on, unless the person has a pointer
+    /// scheme of their own (`system_pointers::decide`). Written only when the person changes it.
+    pub pointers: Option<bool>,
     /// Properties on the classic desktop's menu opens Windows' own display settings instead of
     /// Bevel95's Display Properties (Bevel95 Settings, Desktop page). Off unless switched on; the
     /// name it had for a day in 2026-11-19 (the same meaning), written only when it changes.
@@ -287,6 +291,7 @@ impl Default for Config {
             battery_percent: false,
             update_check: true,
             quick_launch: None,
+            pointers: None,
             windows_display_settings: false,
             monitor_lines: crate::monitor_lines::Strength::Off,
             // On by default since the owner's change of 2026-11-25 (the row shows only when a
@@ -424,6 +429,10 @@ monitor_lines = off
 # Quick Launch, the small icons right of the Start button: quick_launch = yes or no. Without such
 # a line each look decides (Windows 98 and 2000 yes, Windows 95 no).
 
+# The look's mouse pointers over the whole screen while Bevel95 runs: pointers = yes or no. Without
+# such a line they are on, unless you chose a pointer scheme of your own in Windows. Windows' larger
+# or colored pointers (its accessibility settings) are always left alone.
+
 # Today's programs' icons are drawn in the old style in the Windows 95, 98 and 2000 looks at True
 # Color. To see them as Windows draws them today, add the line icon_style = modern (and
 # icon_style = classic, or no line, for the old style again). It takes effect at the next start.
@@ -540,6 +549,11 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
                 "yes" | "true" | "on" | "1" => config.quick_launch = Some(true),
                 "no" | "false" | "off" | "0" => config.quick_launch = Some(false),
                 _ => warn("quick_launch must be yes or no"),
+            },
+            "pointers" => match value.as_str() {
+                "yes" | "true" | "on" | "1" => config.pointers = Some(true),
+                "no" | "false" | "off" | "0" => config.pointers = Some(false),
+                _ => warn("pointers must be yes or no"),
             },
             "programs" => match Shown::from_setting(&value) {
                 Some(shown) => config.programs = shown,
@@ -661,9 +675,33 @@ pub fn with_setting(text: &str, key: &str, value: &str) -> String {
     lines.join("\n") + "\n"
 }
 
+/// `text` without its `key` lines (the setting absent again: its default decides); every other
+/// line, comments included, kept as it was.
+pub fn without_setting(text: &str, key: &str) -> String {
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| {
+            let setting = line.split('#').next().unwrap_or("");
+            !setting.split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(key))
+        })
+        .collect();
+    kept.join("\n") + "\n"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_setting_can_be_made_absent_again() {
+        let text = with_setting(DEFAULT_FILE, "pointers", "no");
+        assert_eq!(parse(&text).0.pointers, Some(false));
+        let back = without_setting(&text, "pointers");
+        assert_eq!(parse(&back).0.pointers, None);
+        assert_eq!(back, without_setting(DEFAULT_FILE, "pointers"), "the comment about it stays");
+        assert!(back.contains("pointers = yes or no"), "comments are kept");
+        assert_eq!(without_setting(&back, "pointers"), back, "nothing to take: unchanged");
+    }
 
     /// Windows 2000's "Scroll the Programs menu" is read from settings.txt and written back (the
     /// review of brief 91, 14).
@@ -850,6 +888,17 @@ mod tests {
             .all(|(key, _)| *key != "battery_percent"));
         let saved = with_setting("era = win98\n", "group", "no");
         assert!(!saved.contains("battery_percent"));
+    }
+
+    #[test]
+    fn pointers_have_three_states() {
+        assert_eq!(Config::default().pointers, None);
+        assert_eq!(parse(DEFAULT_FILE).0.pointers, None, "the file's comment sets nothing");
+        assert_eq!(parse("pointers = yes\n").0.pointers, Some(true));
+        assert_eq!(parse("Pointers = Off  # mine\n").0.pointers, Some(false));
+        let (c, w) = parse("pointers = maybe\n");
+        assert!(c.pointers.is_none() && w.len() == 1);
+        assert!(!flag_settings(&Config { pointers: Some(true), ..Config::default() }).iter().any(|(k, _)| *k == "pointers"));
     }
 
     #[test]

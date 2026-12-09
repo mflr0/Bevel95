@@ -124,6 +124,11 @@ fn current_values() -> Option<(Values, bevel_core::theme::Era)> {
             xp_upscaled: app.xp_upscaled,
             portable: portable.is_some(),
             desktop_shortcuts,
+            // Windows' pointer settings read now (only read), for the box and its line.
+            pointers: bevel_core::properties::PointerChoice {
+                aside: crate::pointers::aside(),
+                ..bevel_core::properties::PointerChoice::new(crate::pointers::setting(), crate::pointers::facts())
+            },
             monitor_lines: app.monitor_lines,
             quick_launch: app.quick_launch_setting(),
             folder_tabs: app.folder_tabs.0,

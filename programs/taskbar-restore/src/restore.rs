@@ -8,12 +8,14 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use bevel_core::pointer_rule;
 use bevel_core::taskbar_record::{self as record, AUTOHIDE, Places, RECORD_LOCK, RECORD_WAIT, Restored, Taskbar};
 use bevel_core::taskbar_report::{self as report, Known, LOOK_PAUSE, LOOKS, Outcome, View};
 
 use crate::decide::Mode;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, WAIT_ABANDONED, WAIT_OBJECT_0};
+use windows_sys::Win32::System::DataExchange::{GlobalDeleteAtom, GlobalFindAtomW};
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, ReleaseMutex,
     WaitForSingleObject,
@@ -21,7 +23,8 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::Shell::{ABM_GETSTATE, ABM_REMOVE, ABM_SETSTATE, APPBARDATA, SHAppBarMessage};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetPropW, GetWindowThreadProcessId, HWND_BROADCAST, HWND_TOPMOST, IsWindowVisible, RegisterWindowMessageW,
-    SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendNotifyMessageW, SetWindowPos, ShowWindowAsync,
+    SPI_SETCURSORS, SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendNotifyMessageW, SetWindowPos,
+    ShowWindowAsync, SystemParametersInfoW,
 };
 
 /// How long the restore here (the record put back, Windows' taskbar windows shown and looked at) may
@@ -56,6 +59,7 @@ pub fn restore_here(mode: Mode, places: Places, known: Known, strip: Option<usiz
                 let restored = locked(|| record::restore_with(&Windows, &places, &|_| {}));
                 show_trays();
                 broadcast_taskbar_created();
+                give_back_pointers();
                 (restored, seen_after(restored, &Live, known))
             }
             // (Refused before; a released program has no stand-in.)
@@ -235,6 +239,50 @@ fn broadcast_taskbar_created() {
         if message != 0 {
             SendNotifyMessageW(HWND_BROADCAST, message, 0, 0);
         }
+    }
+}
+
+/// Puts the person's own mouse pointers back (decisions.md, "The look's mouse pointers") ONLY when
+/// the session's mark says Bevel95's may be on (a bar that was killed left them): Windows reloads
+/// them from the person's settings (`SPI_SETCURSORS`, nothing written, no message sent), then the
+/// mark goes. With no mark Windows is not asked: a reload would wipe another program's pointers.
+pub fn give_back_pointers() {
+    let _ = pointer_rule::give_back_with(&SessionMark::new(), false, &mut || {
+        // SAFETY: a plain request with no buffer.
+        unsafe { SystemParametersInfoW(SPI_SETCURSORS, 0, null_mut(), 0) != 0 }
+    });
+}
+
+/// The session's mark (a global atom, `pointer_rule::MARK`): only looked for and taken away here.
+struct SessionMark {
+    name: Vec<u16>,
+}
+
+impl SessionMark {
+    fn new() -> SessionMark {
+        SessionMark { name: wide(pointer_rule::MARK) }
+    }
+}
+
+impl pointer_rule::Mark for SessionMark {
+    fn present(&self) -> bool {
+        // SAFETY: a null-terminated name.
+        unsafe { GlobalFindAtomW(self.name.as_ptr()) != 0 }
+    }
+    /// Never added by this program.
+    fn add(&self) -> bool {
+        false
+    }
+    fn delete_one(&self) -> bool {
+        // SAFETY: a null-terminated name; the atom just found.
+        unsafe {
+            let atom = GlobalFindAtomW(self.name.as_ptr());
+            if atom == 0 {
+                return false;
+            }
+            GlobalDeleteAtom(atom);
+        }
+        true
     }
 }
 

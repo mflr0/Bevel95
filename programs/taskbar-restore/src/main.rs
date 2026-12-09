@@ -124,6 +124,11 @@ fn main() {
             Step::RunProgram => ran = program.as_deref().map_or(Program::Missing, run_restore),
         }
     }
+    // The person's own mouse pointers back when the session's mark says Bevel95's may still be on (a
+    // bar that was killed); without the mark Windows is not asked (another program's stay).
+    if real {
+        restore::give_back_pointers();
+    }
     let installed = local.join("Bevel95");
     let places = record::places_for(dir.as_deref(), &installed, false);
     if decide::after_program(ran, !record::find_counted(&places).is_empty()) == Then::Done {

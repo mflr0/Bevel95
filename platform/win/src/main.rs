@@ -56,6 +56,7 @@ mod peek;
 // The picture reader, shared with Paint since 2026-12-01 (decisions.md, "Paint").
 use bevel_winkit::picture_file;
 mod pictures;
+mod pointers;
 mod popup;
 mod portable_links;
 mod preview;
@@ -444,6 +445,8 @@ fn install_panic_hook() {
         // The Windows key and Ctrl+Esc are Windows' own again at once (the audit: they were
         // swallowed while the "could not start" box was up).
         keys::set_active(false);
+        // The person's own mouse pointers back at once (a plain request: it waits on no window).
+        pointers::give_back("a panic");
         let bar = bar::BAR_HWND.load(Ordering::SeqCst);
         if on_main_thread {
             if bar != 0 {
@@ -565,6 +568,10 @@ fn restore_command() -> u32 {
     }
     let taskbar = explorer::restore_checked();
     tray::broadcast_taskbar_created();
+    // The person's own mouse pointers, only when the session's mark says Bevel95's may be on (the
+    // bar's own exit gave them back already and took the mark; a bar ended by force could not). With
+    // no mark Windows is not asked: another program's pointers stay as they are.
+    pointers::give_back_always();
     log::log(&format!("--restore: done; Windows' taskbar: {}", bevel_core::taskbar_report::words(taskbar)));
     0
 }
