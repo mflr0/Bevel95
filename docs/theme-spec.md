@@ -2784,6 +2784,33 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   33 / 36 rows down the band; under the pointer underlined 27 / 35 / 43 / 51 / 56 rows down the band from its
   first ink column to its last but one. A click opens the Network and Sharing Center.
 - The letters are the 7 style's ClearType letters (Windows 7's ClearType blend, below).
+- No network connected: "Not connected" for the header and, at the access line's place, "Connections are
+  available" or "No connections are available" (van.dll.mui 2005, 2002, 2001); Windows 7's picture beside it
+  (VAN.dll 3 and 4) and its Troubleshoot link are left out.
+- The Wi-Fi list (PROVISIONAL as a whole: the VM has no Wi-Fi adapter, so it is van.dll's markup (UIFILE 1000:
+  AvailableAdapterListEntry, AvailableNetworkListEntry, NetworkExpandoConnect and NetworkExpandoDisconnect) put
+  together with the pieces Windows 7 drew itself, never seen whole). Under the connected networks, when an adapter
+  sees networks (`wifi::available`, read on a thread of its own, after a scan when refresh is pressed): rp is
+  MulDiv(n, dpi, 96); T the letters' height (15 / 20 / 25 / 30 / 32).
+  - The adapter's entry, 32 / 41 / 51 / 60 / 66 high: a 1 rp line of CCCCCC (gtc(CONTROLPANEL, 17, 0)), then
+    "Wireless Network Connection" (Windows 7's name for it) in 575757 at 11 rp, 8 rp down, and LISTVIEW 9's
+    expanded expando button (15 / 19 / 23 / 23 / 23) 8 rp in from the right, centred on the letters.
+  - A network's row, 30 / 40 / 46 / 58 / 60 high (3 rp + max(24 rp, max(4 rp + T, I)) + 3 rp): its name in the
+    link colour (bold when connected) at 8 rp, (24 rp - T) / 2 below 3 rp; WlanMM.dll's signal picture (I = 24 /
+    32 / 32 / 48 / 48; 3132 + bars secured, 3142 + bars open) 10 rp in from the right; "Connected" (WlanMM 208)
+    6 rp left of it, 4 rp below the picture's top; the bars none at quality 0, else 5 x quality / 100 + 1, at
+    most 5. Explorer::LISTVIEW 1 under it: state 2 under the pointer, 3 selected, 6 selected under the pointer
+    (7x74 at every DPI, its 3-pixel edges kept, the middle sampled nearest at pixel centres; within a level of
+    Windows' stretch at 20 to 120 rows).
+  - The selected row opens 32 / 42 / 51 / 60 / 66 rows more: 3 rp down, Button 3's check box (13 / 16 / 20 / 20 /
+    20) at 9 rp and "Connect automatically" 3 rp right of it (not for the connected network), and Button 1 (state
+    5, default; 2 hot, 3 pressed) 10 rp in from the right, the words' width + 24 rp wide and T + 8 rp high (69x23
+    / 84x30 / 101x37 / 119x44 / 137x48 for Connect), its words centred; 6 rp below. Connect connects with the
+    network's saved profile, or opens Windows 11's own list for one without; Disconnect disconnects; both close
+    the flyout (Windows 7 keeps it open), and the box is only ticked (not written to the profile).
+  - As many networks show as fit above the bar (Windows 7 scrolls the rest). Left out: the warning block of an
+    open network (van.dll.mui 2012), the adapter's expando as a button (the list cannot be folded), the
+    connection's own name (Windows 11's "Wi-Fi").
 - PROVISIONAL: the Work, Public and unidentified pictures were not seen on the VM (only Home), and a domain
   network wears Work's; the refresh button's hover switches at once (the captures are stills) and does not keep
   its hot look while it holds the focus after a click, as Windows' does; the rows of several networks (the

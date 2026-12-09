@@ -4,29 +4,37 @@
 //! flyout does (seven_volume.rs, whose window machinery it follows): it takes the keyboard focus,
 //! closes when anything else is pressed or on Esc, and wears DWM's frame over the glass under Aero.
 //!
-//! shortcut: Windows 7 also lists the Wi-Fi networks in range here (the VM it was measured on has no
-//! Wi-Fi, so that list was never seen); meanwhile a double-click on the icon opens Windows 11's own
-//! list. Upgrade when the list can be measured.
+//! Under them, the Wi-Fi networks in range (`wifi::available`, read on a thread of its own when the
+//! flyout opens, and after a scan when the refresh button is pressed; the last list read shows
+//! meanwhile): a click selects one, Connect connects with its saved profile (Disconnect for the
+//! connected one); a network without a profile opens Windows 11's own list, which asks for the
+//! password, as a double-click on the icon does.
+//!
+//! shortcut: Connect and Disconnect close the flyout (Windows 7 keeps it open, "Connecting..."), and
+//! "Connect automatically" is only ticked, not written to the profile; upgrade when the profile's
+//! XML is edited (WlanGetProfile / WlanSetProfile, connectionMode).
 
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use bevel_core::fb::{Framebuffer, Rect};
 use bevel_core::paint::PointerPart;
 use bevel_core::scale::Scale;
-use bevel_core::seven::network::{self, Connected, NetworkLayout, Part, State};
-use bevel_core::seven::{Dpi, flyout, overflow};
+use bevel_core::seven::network::{self, Connected, InRange, NetworkLayout, Part, State};
+use bevel_core::seven::{Dpi, Press, flyout, overflow};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, IsWindow, KillTimer, SW_SHOW, SetForegroundWindow, SetTimer,
-    ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_PAINT, WM_RBUTTONDOWN, WM_TIMER, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, IsWindow, KillTimer, PostMessageW, SW_SHOW, SWP_NOACTIVATE,
+    SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_TIMER, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::bar::{BAR_HWND, with_app};
@@ -40,6 +48,12 @@ pub const SEVEN_NETWORK_CLASS: &str = "Bevel95SevenNetwork";
 const GLOW: usize = 1;
 const MOTION_MS: u32 = 15;
 const REFRESH: PointerPart = PointerPart::TrayIcon(0);
+/// Posted to the flyout when a Wi-Fi list was read (`read_wifi`).
+const WM_WIFI_READ: u32 = WM_APP + 1;
+
+/// The Wi-Fi networks last read (shown at once when the flyout opens), and a read under way.
+static LAST: Mutex<Vec<crate::wifi::Available>> = Mutex::new(Vec::new());
+static READING: AtomicBool = AtomicBool::new(false);
 
 struct Open {
     hwnd: HWND,
@@ -54,6 +68,12 @@ struct Open {
     pressed: Option<Part>,
     glow: Vec<(PointerPart, f32, i32)>,
     glow_at: Instant,
+    /// The Wi-Fi networks in range (as read, and as the list shows them), the selected one, and
+    /// its "Connect automatically" box.
+    found: Vec<crate::wifi::Available>,
+    shown: Vec<InRange>,
+    selected: Option<usize>,
+    auto: bool,
 }
 
 /// The Aero flyout's glass behind its window (without the reflection), and its screen.
@@ -77,8 +97,10 @@ pub fn open(owner: HWND) -> bool {
     };
     close(false);
     let networks = status::connected_networks();
+    let found = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let shown = in_range(&found);
     let aero = with_app(|app| app.aero_glass()).unwrap_or(false);
-    let (layout, rect, aero) = laid_out(dpi, networks.len(), factor, centre, bar_top, screen, aero);
+    let (layout, rect, aero) = laid_out(dpi, networks.len(), &shown, None, factor, centre, bar_top, screen, aero);
     let at = if aero.is_some() { shadowed(rect) } else { rect };
     let class = wide(SEVEN_NETWORK_CLASS);
     // SAFETY: a registered class; owned by the bar so it stays above it; the previous foreground
@@ -122,8 +144,13 @@ pub fn open(owner: HWND) -> bool {
             pressed: None,
             glow: Vec::new(),
             glow_at: Instant::now(),
+            found,
+            shown,
+            selected: None,
+            auto: false,
         })
     });
+    read_wifi(hwnd, false);
     repaint(hwnd);
     // SAFETY: our own window.
     unsafe {
@@ -134,17 +161,100 @@ pub fn open(owner: HWND) -> bool {
     true
 }
 
-/// The flyout's layout for `n` networks and its window (screen pixels): with `aero`, DWM's frame
-/// and the glass behind it; else, or when the screen cannot be read, the Basic flyout.
-fn laid_out(dpi: Dpi, n: usize, factor: Scale, centre: i32, bar_top: i32, screen: Rect, aero: bool) -> (NetworkLayout, Rect, Option<Aero>) {
+/// The Wi-Fi networks as the list shows them.
+fn in_range(found: &[crate::wifi::Available]) -> Vec<InRange> {
+    found.iter().map(|n| InRange { name: n.ssid.clone(), bars: network::bars(n.signal), secured: n.secured, connected: n.connected }).collect()
+}
+
+/// Reads the Wi-Fi networks in range on a thread of its own (after a scan with `scan`), then posts
+/// `WM_WIFI_READ` to the flyout; nothing if a read is under way.
+fn read_wifi(hwnd: HWND, scan: bool) {
+    if READING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let hwnd = hwnd as usize;
+    std::thread::spawn(move || {
+        if scan {
+            crate::wifi::scan();
+            // Windows answers a scan within about 4 s; what it found by then is listed.
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        let found = crate::wifi::available();
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = found;
+        READING.store(false, Ordering::SeqCst);
+        // SAFETY: a plain post; a flyout closed meanwhile drops it.
+        unsafe { PostMessageW(hwnd as HWND, WM_WIFI_READ, 0, 0) };
+    });
+}
+
+/// A Wi-Fi list read: shown if it changed, the selected network kept by its name.
+fn wifi_read(hwnd: HWND) {
+    let found = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let shown = in_range(&found);
+    let changed = with_open(|o| {
+        if o.shown == shown {
+            return false;
+        }
+        let name = o.selected.and_then(|k| o.shown.get(k)).map(|n| n.name.clone());
+        o.selected = name.and_then(|name| shown.iter().position(|n| n.name == name));
+        (o.found, o.shown) = (found, shown);
+        true
+    });
+    if changed == Some(true) {
+        relayout(hwnd);
+    }
+}
+
+/// The flyout laid out again where it stands (networks or the selection changed its height).
+fn relayout(hwnd: HWND) {
+    let Some((dpi, factor, centre, bar_top, screen)) = crate::bar::seven_flyout_anchor(false) else {
+        return;
+    };
+    let Some((n, shown, selected, was_aero)) = with_open(|o| (o.networks.len(), o.shown.clone(), o.selected, o.aero.is_some())) else {
+        return;
+    };
+    let (layout, rect, aero) = laid_out(dpi, n, &shown, selected, factor, centre, bar_top, screen, was_aero);
+    if aero.is_some() != was_aero {
+        // The glass could not be read: the Basic flyout is another kind of window.
+        close(false);
+        open(BAR_HWND.load(Ordering::SeqCst) as HWND);
+        return;
+    }
+    let at = if aero.is_some() { shadowed(rect) } else { rect };
+    with_open(|o| {
+        o.selected = layout.wifi.and_then(|w| w.selected);
+        (o.layout, o.rect, o.aero) = (layout, rect, aero);
+    });
+    // SAFETY: our own window.
+    unsafe { SetWindowPos(hwnd, null_mut(), at.x, at.y, at.w, at.h, SWP_NOZORDER | SWP_NOACTIVATE) };
+    repaint(hwnd);
+}
+
+/// The flyout's layout for `n` networks and the Wi-Fi list `wifi` (as much as fits above the bar),
+/// and its window (screen pixels): with `aero`, DWM's frame and the glass behind it; else, or when
+/// the screen cannot be read, the Basic flyout.
+#[allow(clippy::too_many_arguments)]
+fn laid_out(
+    dpi: Dpi,
+    n: usize,
+    wifi: &[InRange],
+    selected: Option<usize>,
+    factor: Scale,
+    centre: i32,
+    bar_top: i32,
+    screen: Rect,
+    aero: bool,
+) -> (NetworkLayout, Rect, Option<Aero>) {
     let placed = |l: &NetworkLayout, bottom: i32| {
         let (w, h) = (factor.len(l.width), factor.len(l.height));
         let (x, y) = overflow::place(centre, bottom, w, h, screen);
         Rect::new(x, y, w, h)
     };
+    let laid = |edge: i32, bottom: i32| network::layout(dpi, edge, n, Some((wifi, selected)), factor.old(bottom - screen.y) - 2 * edge);
     if aero {
-        let layout = network::layout(dpi, flyout::border(dpi), n);
-        let rect = placed(&layout, bar_top - overflow::aero_gap(dpi));
+        let gap = overflow::aero_gap(dpi);
+        let layout = laid(flyout::border(dpi), bar_top - gap);
+        let rect = placed(&layout, bar_top - gap);
         let glass = with_app(|app| (app.monitor, app.seven_color, app.seven_transparency)).and_then(|(monitor, color, clear)| {
             crate::glass::bare_glass_at(BAR_HWND.load(Ordering::SeqCst) as HWND, rect, &monitor, color, clear)
         });
@@ -152,7 +262,7 @@ fn laid_out(dpi: Dpi, n: usize, factor: Scale, centre: i32, bar_top: i32, screen
             return (layout, rect, Some(Aero { glass, monitor: screen }));
         }
     }
-    let layout = network::layout(dpi, 1, n);
+    let layout = laid(1, bar_top);
     let rect = placed(&layout, bar_top);
     (layout, rect, None)
 }
@@ -195,23 +305,28 @@ fn part_at(x: i32, y: i32) -> Option<Part> {
     .flatten()
 }
 
-/// The networks read again (the refresh button), the flyout laid out for them where it stands.
+/// The networks read again (the refresh button), the flyout laid out for them where it stands; the
+/// Wi-Fi adapters scan, and their list comes after.
 fn refresh_list(hwnd: HWND) {
     let networks = status::connected_networks();
-    let same = with_open(|o| o.networks == networks).unwrap_or(true);
-    if same {
-        repaint(hwnd);
+    with_open(|o| o.networks = networks);
+    relayout(hwnd);
+    read_wifi(hwnd, true);
+}
+
+/// Connect (with the network's saved profile; Windows 11's own list for one without) or Disconnect,
+/// on a thread of their own; the flyout closes.
+fn connect_selected() {
+    let Some(n) = with_open(|o| o.selected.and_then(|k| o.found.get(k).cloned())).flatten() else {
         return;
-    }
-    // Another count of networks changes the flyout's height: open it again in its new size.
-    let n = networks.len();
-    if with_open(|o| o.layout.rows) == Some(n) {
-        with_open(|o| o.networks = networks);
-        repaint(hwnd);
+    };
+    close(false);
+    if n.connected {
+        std::thread::spawn(move || crate::wifi::disconnect(&n.interface));
+    } else if n.has_profile {
+        std::thread::spawn(move || crate::wifi::connect(&n));
     } else {
-        let owner = BAR_HWND.load(Ordering::SeqCst) as HWND;
-        close(false);
-        open(owner);
+        window_list::launch(status::WIFI_LIST);
     }
 }
 
@@ -259,6 +374,15 @@ fn mouse_up(hwnd: HWND, x: i32, y: i32) {
             close(false);
             window_list::launch(status::SHARING_CENTER);
         }
+        Some(Part::Wifi(k)) if over == Some(Part::Wifi(k)) => {
+            with_open(|o| o.selected = Some(k));
+            relayout(hwnd);
+        }
+        Some(Part::AutoConnect) if over == Some(Part::AutoConnect) => {
+            with_open(|o| o.auto = !o.auto);
+            repaint(hwnd);
+        }
+        Some(Part::Connect) if over == Some(Part::Connect) => connect_selected(),
         _ => repaint(hwnd),
     }
 }
@@ -292,7 +416,24 @@ fn glow_step(hwnd: HWND, started: bool) {
 fn state(o: &Open) -> State {
     let down = o.pressed == Some(Part::Refresh) && o.hover == Some(Part::Refresh);
     let boxes = bevel_core::seven_bar::tray_boxes(1, box_part(o), down, &o.glow);
-    State { refresh: boxes[0], link_hot: o.hover == Some(Part::Link) }
+    let look = |part: Part| match (o.hover == Some(part), o.pressed == Some(part)) {
+        (true, true) => Press::Pressed,
+        (true, false) => Press::Hot,
+        _ => Press::Normal,
+    };
+    let wifi_hot = match o.hover {
+        Some(Part::Wifi(k)) => Some(k),
+        Some(Part::AutoConnect | Part::Connect) => o.selected,
+        _ => None,
+    };
+    State {
+        refresh: boxes[0],
+        link_hot: o.hover == Some(Part::Link),
+        wifi_hot,
+        auto: o.auto,
+        auto_press: look(Part::AutoConnect),
+        button: look(Part::Connect),
+    }
 }
 /// The flyout shows its change: the Basic one is painted again (WM_PAINT); the Aero one, layered,
 /// gets no WM_PAINT and is given its picture now.
@@ -314,7 +455,7 @@ fn present() {
         let s = state(o);
         let draw = |fb: &mut Framebuffer| {
             let on_screen = (o.rect.x - a.monitor.x, o.rect.y - a.monitor.y);
-            network::paint_aero(fb, &o.layout, &a.glass, on_screen, (a.monitor.w, a.monitor.h), &o.networks, &s);
+            network::paint_aero(fb, &o.layout, &a.glass, on_screen, (a.monitor.w, a.monitor.h), &o.networks, &o.shown, &s);
         };
         let coverage = crate::layered::coverage_of(at.w, at.h, draw);
         let mut over_black = Framebuffer::new(at.w, at.h, 0xFF00_0000);
@@ -336,7 +477,7 @@ fn paint(hwnd: HWND) {
             return;
         }
         let mut fb = Framebuffer::new(o.layout.width, o.layout.height, 0);
-        network::paint(&mut fb, &o.layout, &o.networks, &state(o));
+        network::paint(&mut fb, &o.layout, &o.networks, &o.shown, &state(o));
         let big = o.factor.enlarge(&fb);
         blit(hdc, &big, big.width);
     });
@@ -389,6 +530,10 @@ pub unsafe extern "system" fn seven_network_proc(hwnd: HWND, msg: u32, wparam: W
         }
         WM_CAPTURECHANGED => {
             with_open(|o| o.pressed = None);
+            return 0;
+        }
+        WM_WIFI_READ => {
+            wifi_read(hwnd);
             return 0;
         }
         WM_TIMER if wparam == GLOW => {

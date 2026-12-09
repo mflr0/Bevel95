@@ -67,6 +67,7 @@ mod setup_close;
 mod account_picture;
 mod seven_network;
 mod seven_volume;
+mod wifi;
 mod seven_store;
 mod start_failure;
 mod start_menu;
