@@ -96,6 +96,11 @@ fn with_open<R>(f: impl FnOnce(&mut Open) -> R) -> Option<R> {
     OPEN.with(|cell| cell.try_borrow_mut().ok().and_then(|mut open| open.as_mut().map(f)))
 }
 
+/// A list shows (or is closing); also true while the list's own code runs.
+pub fn is_open() -> bool {
+    OPEN.with(|cell| !cell.try_borrow().is_ok_and(|o| o.is_none()))
+}
+
 /// The entries Windows 7 gives `p`, and their words.
 fn entries_of(p: &Program) -> Vec<(Entry, String)> {
     let mut out = vec![(Entry::Start, p.name.clone())];

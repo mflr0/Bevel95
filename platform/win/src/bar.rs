@@ -2030,13 +2030,14 @@ fn set_pointer(bar: HWND, now: Option<bevel_core::paint::PointerPart>) {
 }
 
 /// The running program's button the pointer rests on, for its previews (`preview.rs`): none while
-/// the button is held or dragged, or a menu is open.
+/// the button is held or dragged, or a menu or a Jump List is open (Windows 7 shows none then).
 pub fn resting_task() -> Option<usize> {
     with_app(|app| match app.pointer {
         Some(bevel_core::paint::PointerPart::Task(t)) if !app.pointer_down && !app.seven_dragging() && app.menus.is_empty() => Some(t),
         _ => None,
     })
     .flatten()
+    .filter(|_| !crate::jump_list::is_open())
 }
 
 /// The 7 style's parts lighting up or going out one step on (`started`: the pointer moved to
