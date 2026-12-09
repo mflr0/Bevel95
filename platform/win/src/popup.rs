@@ -730,7 +730,7 @@ fn show_root(bar: HWND, kind: Kind, menu: Menu, style: MenuStyle, layout: MenuLa
     let mut menu = menu;
     let scale = with_app(|app| finals_scale(app, style)).unwrap_or_default();
     let finals = start_finals(&kind, &mut menu, &layout, scale);
-    let aero = seven_glass(bar, hwnd, &menu, rect);
+    let aero = seven_glass(bar, &menu, rect);
     let popup = Popup { hwnd, kind, menu, style, layout, rect, parent_entry: None, previous, tracking: false, finals, layered, coverage: Vec::new(), pending: false, aero };
     with_app(|app| app.menus.push(popup));
     if layered {
@@ -1315,6 +1315,9 @@ fn create(owner: HWND, rect: Rect, submenu: bool, layered: bool) -> Option<HWND>
         log_win32("CreateWindowExW(menu)");
         return None;
     }
+    // DWM's glass shows no window above it: the bar's glass reads leave every menu out (the bar's
+    // menu, over its top rows, stood blurred in it as a glow round the menu, 2026-12-09).
+    crate::glass::leave_out(hwnd);
     Some(hwnd)
 }
 
@@ -1323,9 +1326,8 @@ fn create(owner: HWND, rect: Rect, submenu: bool, layered: bool) -> Option<HWND>
 /// monitor; the plain colour when the screen cannot be read.
 /// shortcut: read once as the menu opens (Windows' follows what changes behind it), read again on
 /// a change behind it if that shows.
-fn seven_glass(bar: HWND, hwnd: HWND, menu: &Menu, rect: Rect) -> Option<(Framebuffer, Rect)> {
+fn seven_glass(bar: HWND, menu: &Menu, rect: Rect) -> Option<(Framebuffer, Rect)> {
     let body = bevel_core::seven_start::glass_rect(menu)?;
-    crate::glass::leave_out(hwnd);
     let r = Rect::new(rect.x + body.x, rect.y + body.y, body.w, body.h);
     let (monitor, color, clear) = with_app(|app| (app.monitor, app.seven_color, app.seven_transparency))?;
     let glass = crate::glass::bare_glass_at(bar, r, &monitor, color, clear).or_else(|| crate::glass::bare_glass_at(bar, r, &monitor, color, false))?;
@@ -1333,11 +1335,9 @@ fn seven_glass(bar: HWND, hwnd: HWND, menu: &Menu, rect: Rect) -> Option<(Frameb
     Some((glass, m))
 }
 
-/// Takes a menu's window off the windows the glass reads leave out, before it goes (`seven_glass`).
+/// Takes a menu's window off the windows the glass reads leave out, before it goes (`create`).
 fn let_in(popup: &Popup) {
-    if popup.aero.is_some() {
-        crate::glass::let_in(popup.hwnd);
-    }
+    crate::glass::let_in(popup.hwnd);
 }
 
 /// Closes every open menu. With `give_back_focus`, the window that had the focus before

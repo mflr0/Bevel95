@@ -2565,6 +2565,9 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   magnifier's picture (the bar stays in screen captures), at the tick (100 ms) and every 15 ms while it changes.
   One magnifier for each size read (the bar's, the previews', a flyout's; three at most, the one read least lately
   made again): making one takes about 90 ms on the owner's PC, a read at its size 3 to 5.
+- Left out of every read as well, as DWM shows no window above the glass: Bevel95's previews, box of hidden icons,
+  Jump List, flyouts and every menu (since 2026-12-09: the bar's right-click menu, which stands over the bar's top
+  rows, showed blurred in the glass as a glow round the menu).
 
 ## Windows 7's previews of a button's windows (Aero; measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/preview.rs`)
 
