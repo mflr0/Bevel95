@@ -1247,6 +1247,8 @@ pub fn run() -> u32 {
     bevel_winkit::on_top::set(crate::monitor_lines::raise);
     let scale = settings.scale_of(settings.bar_style).map_or_else(|| "auto".to_string(), |s| s.label());
     log(&format!("started: {} look in {}, scale setting {scale}, {:?}", theme.slug, settings.colors.title(), settings.options));
+    // The account's picture read in the background now, for the Start menu's first opening.
+    crate::account_picture::get();
 
     let shell_hook = wide("SHELLHOOK");
     // SAFETY: plain Win32 calls on our own window.
