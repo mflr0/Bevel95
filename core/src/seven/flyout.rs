@@ -99,7 +99,7 @@ pub fn paint(fb: &mut Framebuffer, dpi: Dpi, x: i32, y: i32, w: i32, h: i32, gla
     let b = border(dpi);
     let frame = FRAMES[(dpi.quarters() - 4).clamp(0, 4) as usize].bytes();
     let glow = GLOW.bytes();
-    let reflection = super::glass::window_reflection(at.0 as f32 + w as f32 / 2.0, screen.0, screen.1);
+    let reflection = super::glass::window_reflection(at.0 as f32 + w as f32 / 2.0, 0.9, screen.0, screen.1);
     let glow_at = |c: i32, r: i32| {
         if c < GLOW_W && r < GLOW_H { 0.75 * f32::from(glow[(r * GLOW_W + c) as usize]) / 255.0 } else { 0.0 }
     };

@@ -139,6 +139,16 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/menu-line-766-pm", include_bytes!("../assets/seven/menu-line-766-pm.rgba")),
     // 133x2 (part 11, 762): a right-column separator, drawn at its size.
     seven("seven/menu-separator-762-pm", include_bytes!("../assets/seven/menu-separator-762-pm.rgba")),
+    // Aero's (StartPanelComposited::StartPanelPriv, laid over DWM's glass), the same sizes and
+    // parts as the Basic ones above: 811 (part 6, margins 13, 6, 11, 0), 808 (part 9), 806 (part
+    // 2), 813 (part 18), 804 (part 14, margins 0, 2, 10, 43), 816 (part 8), 810 (part 11).
+    seven("seven/menu-left-811-pm", include_bytes!("../assets/seven/menu-left-811-pm.rgba")),
+    seven("seven/menu-right-808-pm", include_bytes!("../assets/seven/menu-right-808-pm.rgba")),
+    seven("seven/menu-all-programs-806-pm", include_bytes!("../assets/seven/menu-all-programs-806-pm.rgba")),
+    seven("seven/menu-band-813-pm", include_bytes!("../assets/seven/menu-band-813-pm.rgba")),
+    seven("seven/menu-band-right-804-pm", include_bytes!("../assets/seven/menu-band-right-804-pm.rgba")),
+    seven("seven/menu-line-816-pm", include_bytes!("../assets/seven/menu-line-816-pm.rgba")),
+    seven("seven/menu-separator-810-pm", include_bytes!("../assets/seven/menu-separator-810-pm.rgba")),
     // 7x296 (part 29, 795): a program row under the pointer, 4 states of 74, margins 3.
     seven("seven/menu-row-hot-795-pm", include_bytes!("../assets/seven/menu-row-hot-795-pm.rgba")),
     // 5x115 (part 16, 756): All Programs' row, 5 states of 23 (1: under the pointer), margins 2, 2, 11, 6.

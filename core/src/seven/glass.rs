@@ -154,10 +154,11 @@ pub fn reflect(glass: &mut Framebuffer, x0: i32, y0: i32, screen_w: i32, screen_
 /// DWM's reflection over a window's glass (measured 2026-12-09 on glass sheets: six windows on a
 /// 3024x1608 screen, two on a 1920x1080 one, within half a unit rms): the bar's picture stretched
 /// over the screen as for the bar, but moved across by an eighth of the window centre's distance
-/// from the screen's middle, read between its pixels (bilinear) and at 0.9 of its alpha. For a
-/// window whose middle is column `centre` of a `screen_w` x `screen_h` screen: at each screen
-/// pixel, the grey times its alpha (0..255) and the alpha (0..1) to lay over the glass.
-pub fn window_reflection(centre: f32, screen_w: i32, screen_h: i32) -> impl Fn(i32, i32) -> (f32, f32) {
+/// from the screen's middle, read between its pixels (bilinear), at `strength` of its alpha (0.9
+/// over a frame; 0.75 under the Start menu). For a window whose middle is column `centre` of a
+/// `screen_w` x `screen_h` screen: at each screen pixel, the grey times its alpha (0..255) and the
+/// alpha (0..1) to lay over the glass.
+pub fn window_reflection(centre: f32, strength: f32, screen_w: i32, screen_h: i32) -> impl Fn(i32, i32) -> (f32, f32) {
     let tex = REFLECTION.bytes();
     let (sw, sh) = (screen_w.max(1) as f32, screen_h.max(1) as f32);
     let shift = (centre - sw / 2.0) / 8.0;
@@ -173,7 +174,7 @@ pub fn window_reflection(centre: f32, screen_w: i32, screen_h: i32) -> impl Fn(i
         let (fu, fv) = (u - u0, v - v0);
         let (u0, v0) = (u0 as i32, v0 as i32);
         let (p, q, r, s) = (at(u0, v0), at(u0 + 1, v0), at(u0, v0 + 1), at(u0 + 1, v0 + 1));
-        let mix = |p: f32, q: f32, r: f32, s: f32| ((p * (1.0 - fu) + q * fu) * (1.0 - fv) + (r * (1.0 - fu) + s * fu) * fv) * 0.9;
+        let mix = |p: f32, q: f32, r: f32, s: f32| ((p * (1.0 - fu) + q * fu) * (1.0 - fv) + (r * (1.0 - fu) + s * fu) * fv) * strength;
         (mix(p.0, q.0, r.0, s.0), mix(p.1, q.1, r.1, s.1))
     }
 }

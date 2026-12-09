@@ -76,6 +76,8 @@ pub struct Shape {
     pub tile: bool,
     /// Bevel95's own "Thicker lines at larger sizes" (brief 120, step 4).
     pub thick: bool,
+    /// Under Aero: laid over DWM's glass (`seven::menu::SevenMenu::aero`).
+    pub aero: bool,
 }
 
 impl Shape {
@@ -94,7 +96,7 @@ fn right_list() -> Vec<RightEntry> {
 /// its bottom (`seven::menu::fit`); All Programs, the search box and Shut down always stay.
 pub fn fit(dpi: Dpi, programs: usize, max_h: i32) -> (Shape, usize) {
     let (height, p, right, tile) = sm::fit(dpi, programs, &right_list(), max_h);
-    (Shape { quarters: dpi.quarters(), height, right, tile, thick: false }, p)
+    (Shape { quarters: dpi.quarters(), height, right, tile, thick: false, aero: false }, p)
 }
 
 /// The 7 Start menu for the Windows user `user` and the programs started most often (names,
@@ -118,7 +120,7 @@ pub fn menu(user: &str, programs: &[(String, Option<Icon>)], max_h: i32, dpi: Dp
 }
 
 fn shape(menu: &Menu) -> Shape {
-    menu.seven.unwrap_or(Shape { quarters: 4, height: sm::MEASURED_H, right: RIGHT.len(), tile: true, thick: false })
+    menu.seven.unwrap_or(Shape { quarters: 4, height: sm::MEASURED_H, right: RIGHT.len(), tile: true, thick: false, aero: false })
 }
 
 fn programs_of(menu: &Menu) -> usize {
@@ -171,6 +173,7 @@ fn seven_of(menu: &Menu) -> SevenMenu {
         dpi: s.dpi(),
         tile: s.tile,
         thick: s.thick,
+        aero: s.aero,
         list,
         ..SevenMenu::default()
     }
@@ -296,7 +299,7 @@ pub fn layout(menu: &Menu) -> MenuLayout {
     rects.extend([l.shut_down.inset(1, 1, 0, 1), l.shut_down_arrow.inset(0, 1, 1, 1)]);
     debug_assert_eq!(rects.len(), menu.entries.len(), "{p} programs");
     let w = l.geo.width;
-    MenuLayout { width: w, height: seven.height, rects, shortcut_x: 0, frame: 0, columns: vec![(0, w)], lines: Vec::new(), scroll: None }
+    MenuLayout { width: w, height: seven.height + l.geo.top, rects, shortcut_x: 0, frame: 0, columns: vec![(0, w)], lines: Vec::new(), scroll: None }
 }
 
 /// The boxes of the program rows' pictures (the scale's icon size), by entry index: the caller
@@ -304,6 +307,21 @@ pub fn layout(menu: &Menu) -> MenuLayout {
 pub fn live_icon_boxes(menu: &Menu) -> Vec<(usize, Rect)> {
     let seven = seven_of(menu);
     sm::layout(&seven, seven.height).program_icons.into_iter().enumerate().collect()
+}
+
+/// Under Aero: the rows of the menu's window laid on DWM's glass (the menu below the tile's), in
+/// the window's pixels.
+pub fn glass_rect(menu: &Menu) -> Option<Rect> {
+    let seven = seven_of(menu);
+    let l = sm::layout(&seven, seven.height);
+    seven.aero.then(|| Rect::new(0, l.geo.top, l.geo.width, seven.height))
+}
+
+/// The menu painted over black (`over_black`, with its `coverage`) laid on `glass`, its
+/// `glass_rect`'s glass: `sm::on_glass`.
+pub fn on_glass(menu: &Menu, over_black: &Framebuffer, coverage: &[u8], glass: &Framebuffer, at: (i32, i32), screen: (i32, i32)) -> (Framebuffer, Vec<u8>) {
+    let seven = seven_of(menu);
+    sm::on_glass(&sm::layout(&seven, seven.height), over_black, coverage, glass, at, screen)
 }
 
 /// Paints the 7 Start menu (`fb` as `layout` makes it).

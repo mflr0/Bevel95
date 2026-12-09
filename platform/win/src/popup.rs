@@ -173,6 +173,9 @@ pub struct Popup {
     coverage: Vec<u8>,
     /// A layered menu's change waits to be presented (`repaint`, `WM_MENU_PRESENT`).
     pending: bool,
+    /// 7's Start menu under Aero: the glass behind its window's glass part (`seven_glass`, read as
+    /// it opens) and its monitor.
+    aero: Option<(Framebuffer, Rect)>,
 }
 
 impl Popup {
@@ -538,9 +541,15 @@ fn seven_start_menu(room: i32, dpi: bevel_core::seven::Dpi) -> (Kind, Menu) {
         .collect();
     let mut menu = seven_start::menu(&start_menu::user_name(), &rows, room, dpi);
     // Bevel95's own "Thicker lines at larger sizes" (brief 120, step 4).
-    let thick = with_app(|app| app.seven_thick_lines).unwrap_or(false);
+    let (thick, aero) = with_app(|app| (app.seven_thick_lines, app.aero_glass())).unwrap_or_default();
     if let Some(shape) = &mut menu.seven {
         shape.thick = thick;
+        // Under Aero the tile stands above the menu, in its window: it goes when the room has no
+        // rows for it.
+        shape.aero = aero;
+        if aero && shape.height + bevel_core::seven::menu::Geo::of(dpi).tile_above() > room {
+            shape.tile = false;
+        }
     }
     (Kind::SevenStart(often.into_iter().map(|(_, t)| t).collect()), menu)
 }
@@ -714,7 +723,8 @@ fn show_root(bar: HWND, kind: Kind, menu: Menu, style: MenuStyle, layout: MenuLa
     let mut menu = menu;
     let scale = with_app(|app| finals_scale(app, style)).unwrap_or_default();
     let finals = start_finals(&kind, &mut menu, &layout, scale);
-    let popup = Popup { hwnd, kind, menu, style, layout, rect, parent_entry: None, previous, tracking: false, finals, layered, coverage: Vec::new(), pending: false };
+    let aero = seven_glass(bar, hwnd, &menu, rect);
+    let popup = Popup { hwnd, kind, menu, style, layout, rect, parent_entry: None, previous, tracking: false, finals, layered, coverage: Vec::new(), pending: false, aero };
     with_app(|app| app.menus.push(popup));
     if layered {
         // A layered window shows nothing until it is given its picture.
@@ -1184,6 +1194,7 @@ fn open_child(level: usize, index: usize, highlight_first: bool) {
         layered: false,
         coverage: Vec::new(),
         pending: false,
+        aero: None,
     };
     with_app(|app| app.menus.push(popup));
     // Opened by a key on its first entry: a scrolling menu shows it.
@@ -1300,6 +1311,28 @@ fn create(owner: HWND, rect: Rect, submenu: bool, layered: bool) -> Option<HWND>
     Some(hwnd)
 }
 
+/// Under Aero, 7's Start menu's glass: the screen behind its window's glass part (blurred and
+/// tinted; the window left out of the screen's reads while it shows: `glass::leave_out`), and its
+/// monitor; the plain colour when the screen cannot be read.
+/// shortcut: read once as the menu opens (Windows' follows what changes behind it), read again on
+/// a change behind it if that shows.
+fn seven_glass(bar: HWND, hwnd: HWND, menu: &Menu, rect: Rect) -> Option<(Framebuffer, Rect)> {
+    let body = bevel_core::seven_start::glass_rect(menu)?;
+    crate::glass::leave_out(hwnd);
+    let r = Rect::new(rect.x + body.x, rect.y + body.y, body.w, body.h);
+    let (monitor, color, clear) = with_app(|app| (app.monitor, app.seven_color, app.seven_transparency))?;
+    let glass = crate::glass::bare_glass_at(bar, r, &monitor, color, clear).or_else(|| crate::glass::bare_glass_at(bar, r, &monitor, color, false))?;
+    let m = Rect::new(monitor.left, monitor.top, monitor.right - monitor.left, monitor.bottom - monitor.top);
+    Some((glass, m))
+}
+
+/// Takes a menu's window off the windows the glass reads leave out, before it goes (`seven_glass`).
+fn let_in(popup: &Popup) {
+    if popup.aero.is_some() {
+        crate::glass::let_in(popup.hwnd);
+    }
+}
+
 /// Closes every open menu. With `give_back_focus`, the window that had the focus before
 /// gets it back (after Esc or a bar command; not when the user clicked another window or
 /// started a program, which should keep the focus).
@@ -1311,6 +1344,7 @@ pub fn close(give_back_focus: bool) {
     // SAFETY: plain Win32 calls; `previous` is checked to still exist.
     unsafe {
         for popup in menus.iter().rev() {
+            let_in(popup);
             DestroyWindow(popup.hwnd);
         }
         // The focus goes back only once the menus are gone: destroying the active menu hands the
@@ -1355,6 +1389,7 @@ fn vanish() -> Vec<Popup> {
 /// Closes menus that `vanish` took off the screen (the focus is not given back).
 fn destroy(menus: Vec<Popup>) {
     for popup in menus.iter().rev() {
+        let_in(popup);
         // SAFETY: our own windows.
         unsafe { DestroyWindow(popup.hwnd) };
     }
@@ -1364,6 +1399,7 @@ fn destroy(menus: Vec<Popup>) {
 fn close_from(level: usize) {
     let closing = with_app(|app| app.menus.split_off(level.min(app.menus.len()))).unwrap_or_default();
     for popup in closing.iter().rev() {
+        let_in(popup);
         // SAFETY: our own windows.
         unsafe { DestroyWindow(popup.hwnd) };
     }
@@ -2287,13 +2323,19 @@ fn present(hwnd: HWND) {
         let i = app.menus.iter().position(|p| p.hwnd == hwnd)?;
         app.menus[i].pending = false;
         let black = render(app, &app.menus[i], 0xFF00_0000);
-        if app.menus[i].coverage.is_empty() {
+        // (under Aero what the glass shows through changes with the part under the pointer)
+        if app.menus[i].coverage.is_empty() || app.menus[i].aero.is_some() {
             let white = render(app, &app.menus[i], 0xFFFF_FFFF);
             app.menus[i].coverage = bevel_core::fb::coverage(&black, &white);
         }
         let popup = &app.menus[i];
         // (the picture at the window's own size: `layered::present` takes nothing else)
         if (black.width, black.height) == (popup.rect.w, popup.rect.h) {
+            if let Some((glass, m)) = &popup.aero {
+                let (at, screen) = ((popup.rect.x - m.x, popup.rect.y - m.y), (m.w, m.h));
+                let (picture, coverage) = bevel_core::seven_start::on_glass(&popup.menu, &black, &popup.coverage, glass, at, screen);
+                return Some((popup.rect, picture, coverage));
+            }
             return Some((popup.rect, black, popup.coverage.clone()));
         }
         let mut exact = Framebuffer::new(popup.rect.w, popup.rect.h, 0xFF00_0000);

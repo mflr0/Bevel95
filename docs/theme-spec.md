@@ -2620,3 +2620,28 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   on the row above the bar (the owner's capture at 100%).
 - Not matched yet: the link's letters (Windows' ClearType fringes differ from Bevel95's Segoe UI on 259 to 556
   pixels of the link; its ink's place and size are Windows').
+
+## Windows 7's Aero Start menu (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/menu.rs`)
+
+- Sources: the Windows 7 VM's Start menu at 96 DPI (1920x1080) and 192 DPI (1920x1080 and 3024x1644), each over
+  a black and a white desktop; explorer's own windows read in the VM (DV2ControlHost, Desktop User Picture);
+  aero.msstyles' StartPanelComposited::StartPanelPriv pictures. Laid on the glass, the core's menu equals the
+  captures within 1 on 99.8% of the pixels outside the letters and the program pictures (96 DPI: 168,020 of
+  168,319; 192 DPI: 642,153 of 642,872); the rest are the user picture's edge rows (Basic's, GDI+'s shrinking).
+- The same layout and the same pictures as Basic's but these: parts 6, 9, 2, 18, 14, 8 and 11 from
+  StartPanelComposited (pictures 811 margins 13, 6, 11, 0; 808 0, 8, 8, 0; 806 9, 2, 30, 0; 813 24, 19, 23, 29; 804
+  0, 2, 10, 43; the line 816; the separator 810), the same sizes as Basic's 781, 777, 771, 783, 769, 766, 762.
+  The hover pictures, the Shut down button and the search box are Basic's.
+- On the glass: no DWM frame nor shadow. A pixel the pictures leave wholly see-through (the rounded top corners)
+  shows the desktop; every other pixel of the menu is the picture (premultiplied) and, through the rest of it,
+  DWM's glass of the bar's colour (`glass.rs`) and the windows' reflection at 0.75 of its alpha, centred on
+  explorer's window, which is 20 columns a quarter wider than the menu (491 for 411 at 96 DPI). The right
+  column's glass is darkened by 808's black (its alpha 0 at its top, 153 at its middle, 58 at its bottom,
+  stretched down the column), the left pane opaque white.
+- The user tile stands above the menu: its window's top 28 rows (100%) and 56 rows (200%) above the menu's top
+  (7 per quarter), across as Basic's; the right column's first entry 44 and 88 rows down the menu (11 per quarter;
+  Basic's 75 and 149 with the tile). PROVISIONAL at 125, 150 and 175%. Where the room above the button has no rows
+  for the tile, the tile goes (Bevel95's rule).
+- The right column's names and Shut down's in white on the glass as Windows draws letters there (grayscale, one
+  share a pixel: `Font::draw_composited`); the left pane's as Basic's.
+- Not matched yet: the glass is read once as the menu opens (Windows' follows what changes behind it).
