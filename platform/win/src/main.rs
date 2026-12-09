@@ -63,6 +63,7 @@ mod properties_window;
 mod quick_launch;
 mod remove_window;
 mod setup_close;
+mod seven_network;
 mod seven_volume;
 mod seven_store;
 mod start_failure;

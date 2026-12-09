@@ -2741,3 +2741,38 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
 - PROVISIONAL: the meter's colours at 120 to 192 DPI (measured at 96, assumed scaled with the channel); the
   40-pixel device picture and the 28-pixel speakers (the shrinking filter is not known: from the captures, within
   a few units); faint remains of the pictures in the device's box at 120 DPI and the mute box at 168.
+
+## Windows 7's network flyout (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/network.rs`)
+
+- Sources: the Windows 7 VM's captures at 96, 120, 144, 168 and 192 DPI (wired, one network: at rest, the pointer
+  on the refresh button, the button pressed, the pointer on the link); VAN.dll's markup (UIFILE 1000: the
+  connected network's row, the refresh button, the links pane) and strings (2004 "Currently connected to:", 2100
+  "Open Network and Sharing Center", 3011 to 3015 the access lines), VAN.dll's icon group 6 (refresh) and
+  pnidui.dll 2400 (Home: a house), 2401 (Public: a park bench), 2402 (Work: office buildings), 2407 (unidentified).
+  Out of the letters (below), the core's face equals the captures within a unit; each text's ink box equals
+  Windows' within a column (the lighter fringes).
+- The face (white, inside the flyouts' frame, placed as the volume flyout's on the network icon): 264x114,
+  331x154, 397x177, 464x210, 530x232 with one network, the link band (the box of hidden icons' colours: CCD9EA,
+  D9E3F0, E8EEF7, EDF2F9, F0F4FA, then F1F5FB) 41 / 54 / 65 / 78 / 86 rows from 73 / 100 / 112 / 132 / 146; no
+  separator line. Each more network adds a row 48 / 68 / 74 / 88 / 96 high; with none the face keeps one row's
+  height.
+- "Currently connected to:" (Segoe UI 9 pt, 000000) its ink from (12, 12), (15, 16), (18, 18), (21, 22), (24, 25).
+  The refresh button 24 rp square, its right edge 3 rp in from the face's and 2 rp down: (237, 2, 24), (297, 3,
+  30), (356, 3, 36), (417, 4, 42), (476, 4, 48); its icon (SM_CXSMICON: 16 / 20 / 24 / 28 / 32, the 28 cut from
+  the 168 capture) 4 rp in. Under the pointer the whole hot button (cut from the captures, icon included)
+  replaces it; pressed, the same box with the icon one rp right and down (23 pixels at 144 DPI). A click reads the
+  networks again.
+- A network's row: its kind's picture (32 at 96 DPI, 48 above) at (10, 33), (13, 42), (15, 51), (18, 64), (20,
+  74); its name in Segoe UI 9 pt bold, ink from (50, 37), (71, 51), (76, 56), (81, 66), (85, 74); its access
+  ("Internet access", "No Internet access", "Internet and domain access", "Domain access only", "No network
+  access") in Segoe UI 9 pt, ink from (50, 52), (71, 71), (75, 82), (80, 97), (84, 107). From Windows' Network
+  List Manager: the connected networks, their category (Public, Private as Home, Domain) and connectivity.
+- "Open Network and Sharing Center": Segoe UI 9 pt in 0066CC, ink from 41 / 52 / 62 / 72 / 80 and 17 / 23 / 27 /
+  33 / 36 rows down the band; under the pointer underlined 27 / 35 / 43 / 51 / 56 rows down the band from its
+  first ink column to its last but one. A click opens the Network and Sharing Center.
+- The letters are the 7 style's ClearType letters (the volume flyout's note on the VM's contrast of 1200 against
+  the owner's 2200 holds here: the partly covered pixels are lighter than the VM's by design).
+- PROVISIONAL: the Work, Public and unidentified pictures were not seen on the VM (only Home), and a domain
+  network wears Work's; the refresh button's hover switches at once (the captures are stills) and does not keep
+  its hot look while it holds the focus after a click, as Windows' does; the rows of several networks (the
+  markup's, not measured).

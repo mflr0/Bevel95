@@ -391,4 +391,26 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/vol-mute-box-144", include_bytes!("../assets/seven/vol-mute-box-144.rgba")),
     seven("seven/vol-mute-box-168", include_bytes!("../assets/seven/vol-mute-box-168.rgba")),
     seven("seven/vol-mute-box-192", include_bytes!("../assets/seven/vol-mute-box-192.rgba")),
+    // The network flyout (VAN.dll, `core::seven::network`): the network's category (pnidui.dll 2400 home,
+    // 2402 work, 2401 public, 2407 unidentified; 32 at 96 DPI, 48 above), the refresh icon (VAN.dll 6; 28 is
+    // Windows' shrink, cut from the VM's capture) and the refresh button under the pointer and pressed, icon
+    // included (hot rows then pressed rows, opaque), cut from the VM's captures.
+    seven("seven/net-home-32", include_bytes!("../assets/seven/net-home-32.rgba")),
+    seven("seven/net-home-48", include_bytes!("../assets/seven/net-home-48.rgba")),
+    seven("seven/net-work-32", include_bytes!("../assets/seven/net-work-32.rgba")),
+    seven("seven/net-work-48", include_bytes!("../assets/seven/net-work-48.rgba")),
+    seven("seven/net-public-32", include_bytes!("../assets/seven/net-public-32.rgba")),
+    seven("seven/net-public-48", include_bytes!("../assets/seven/net-public-48.rgba")),
+    seven("seven/net-unidentified-32", include_bytes!("../assets/seven/net-unidentified-32.rgba")),
+    seven("seven/net-unidentified-48", include_bytes!("../assets/seven/net-unidentified-48.rgba")),
+    seven("seven/net-refresh-16", include_bytes!("../assets/seven/net-refresh-16.rgba")),
+    seven("seven/net-refresh-20", include_bytes!("../assets/seven/net-refresh-20.rgba")),
+    seven("seven/net-refresh-24", include_bytes!("../assets/seven/net-refresh-24.rgba")),
+    seven("seven/net-refresh-28", include_bytes!("../assets/seven/net-refresh-28.rgba")),
+    seven("seven/net-refresh-32", include_bytes!("../assets/seven/net-refresh-32.rgba")),
+    seven("seven/net-refresh-box-96", include_bytes!("../assets/seven/net-refresh-box-96.rgba")),
+    seven("seven/net-refresh-box-120", include_bytes!("../assets/seven/net-refresh-box-120.rgba")),
+    seven("seven/net-refresh-box-144", include_bytes!("../assets/seven/net-refresh-box-144.rgba")),
+    seven("seven/net-refresh-box-168", include_bytes!("../assets/seven/net-refresh-box-168.rgba")),
+    seven("seven/net-refresh-box-192", include_bytes!("../assets/seven/net-refresh-box-192.rgba")),
 ];
