@@ -23,8 +23,8 @@ use windows_sys::Win32::UI::Magnification::{
     MagSetWindowSource, WC_MAGNIFIER,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetLayeredWindowAttributes, SetWindowPos,
-    WS_CHILD, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DestroyWindow, LWA_ALPHA, SetLayeredWindowAttributes, WS_CHILD, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP,
+    WS_VISIBLE,
 };
 
 use crate::log::log;
@@ -83,9 +83,19 @@ unsafe extern "system" fn shown(
     1
 }
 
+/// The magnifier: its host window (never shown), the magnifier in it (made again for each size),
+/// the bar it leaves out (null: its filter is set at the next read), the size it reads.
+#[derive(Clone, Copy)]
+struct Mag {
+    host: HWND,
+    mag: HWND,
+    left_out: HWND,
+    size: (i32, i32),
+}
+
 thread_local! {
-    /// The magnifier (in a host window never shown) and the bar it leaves out; null until made.
-    static MAGNIFIER: Cell<(HWND, HWND)> = const { Cell::new((null_mut(), null_mut())) };
+    /// The magnifier; null until made.
+    static MAGNIFIER: Cell<Mag> = const { Cell::new(Mag { host: null_mut(), mag: null_mut(), left_out: null_mut(), size: (0, 0) }) };
     /// Another of our windows the glass never shows (Windows 7's previews, which stand over the
     /// bar's top rows with their shadow: DWM's glass showed no window above it).
     static ALSO_OUT: Cell<HWND> = const { Cell::new(null_mut()) };
@@ -95,21 +105,20 @@ thread_local! {
 pub fn leave_out(hwnd: HWND) {
     ALSO_OUT.set(hwnd);
     // The filter is set again at the next read.
-    let (mag, _) = MAGNIFIER.get();
-    MAGNIFIER.set((mag, null_mut()));
+    MAGNIFIER.set(Mag { left_out: null_mut(), ..MAGNIFIER.get() });
 }
 
 /// The screen's `r` without the window `bar`, read through Windows' magnifier. None: the
 /// magnifier could not be made or read (logged).
 fn behind(bar: HWND, r: Rect) -> Option<Framebuffer> {
-    let (mut mag, left_out) = MAGNIFIER.get();
-    if mag.is_null() {
-        // SAFETY: plain calls; the class names are valid null-terminated strings, the host is ours.
-        unsafe {
+    let mut m = MAGNIFIER.get();
+    // SAFETY: plain calls; the class names are valid null-terminated strings, the windows are ours.
+    unsafe {
+        let module = GetModuleHandleW(null());
+        if m.host.is_null() {
             let stat = wide("Static");
-            let module = GetModuleHandleW(null());
-            let host = if MagInitialize() != 0 {
-                CreateWindowExW(
+            if MagInitialize() != 0 {
+                m.host = CreateWindowExW(
                     WS_EX_LAYERED | WS_EX_TOOLWINDOW,
                     stat.as_ptr(),
                     null(),
@@ -122,50 +131,49 @@ fn behind(bar: HWND, r: Rect) -> Option<Framebuffer> {
                     null_mut(),
                     module,
                     null(),
-                )
-            } else {
-                null_mut()
-            };
-            if !host.is_null() {
-                SetLayeredWindowAttributes(host, 0, 255, LWA_ALPHA);
-                mag = CreateWindowExW(
-                    0,
-                    WC_MAGNIFIER,
-                    null(),
-                    WS_CHILD | WS_VISIBLE,
-                    0,
-                    0,
-                    0,
-                    0,
-                    host,
-                    null_mut(),
-                    module,
-                    null(),
                 );
             }
-            if mag.is_null() || MagSetImageScalingCallback(mag, Some(shown)) == 0 {
+            if m.host.is_null() {
                 log("Aero: Windows' magnifier could not be made; the bar is drawn as Basic");
                 return None;
             }
+            SetLayeredWindowAttributes(m.host, 0, 255, LWA_ALPHA);
         }
-        MAGNIFIER.set((mag, null_mut()));
+        // A magnifier whose window changes size after it read once fails inside Windows (an access
+        // violation in magnification.dll, 2026-12-09: the bar's read, then a preview's): one is
+        // made for each size read instead.
+        if m.mag.is_null() || m.size != (r.w, r.h) {
+            if !m.mag.is_null() {
+                DestroyWindow(m.mag);
+            }
+            m.mag = CreateWindowExW(0, WC_MAGNIFIER, null(), WS_CHILD | WS_VISIBLE, 0, 0, r.w, r.h, m.host, null_mut(), module, null());
+            m.left_out = null_mut();
+            m.size = (r.w, r.h);
+            if m.mag.is_null() || MagSetImageScalingCallback(m.mag, Some(shown)) == 0 {
+                log("Aero: Windows' magnifier could not be made; the bar is drawn as Basic");
+                if !m.mag.is_null() {
+                    DestroyWindow(m.mag);
+                }
+                MAGNIFIER.set(Mag { mag: null_mut(), ..m });
+                return None;
+            }
+        }
     }
-    if left_out != bar {
+    if m.left_out != bar {
         let mut out = [bar, ALSO_OUT.get()];
         let count = if out[1].is_null() { 1 } else { 2 };
-        // SAFETY: `mag` is our magnifier; `out` holds `count` windows.
-        if unsafe { MagSetWindowFilterList(mag, MW_FILTERMODE_EXCLUDE, count, out.as_mut_ptr()) } == 0 {
+        // SAFETY: `m.mag` is our magnifier; `out` holds `count` windows.
+        if unsafe { MagSetWindowFilterList(m.mag, MW_FILTERMODE_EXCLUDE, count, out.as_mut_ptr()) } == 0 {
             log("Aero: the magnifier would not leave the bar out");
+            MAGNIFIER.set(m);
             return None;
         }
-        MAGNIFIER.set((mag, bar));
+        m.left_out = bar;
     }
+    MAGNIFIER.set(m);
     let source = RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() };
-    // SAFETY: `mag` is our magnifier; its picture comes back through `shown`, within the call.
-    let read = unsafe {
-        SetWindowPos(mag, null_mut(), 0, 0, r.w, r.h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != 0
-            && MagSetWindowSource(mag, source) != 0
-    };
+    // SAFETY: `m.mag` is our magnifier; its picture comes back through `shown`, within the call.
+    let read = unsafe { MagSetWindowSource(m.mag, source) != 0 };
     let fb = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).take();
     fb.filter(|f| read && f.width == r.w && f.height == r.h)
 }
@@ -243,5 +251,27 @@ mod tests {
         let monitor = Rect::new(0, 0, 1920, 1080);
         assert_eq!(reach(Rect::new(0, 1040, 1920, 40), monitor), Rect::new(0, 1033, 1920, 47));
         assert_eq!(reach(Rect::new(100, 0, 500, 40), monitor), Rect::new(90, 0, 520, 47));
+    }
+
+    /// Two sizes read in turn, as the bar's glass and a preview's are: a magnifier resized after a
+    /// read failed inside Windows (2026-12-09). It reads the screen and touches nothing.
+    #[test]
+    fn the_glass_reads_two_sizes_in_turn() {
+        let stat = wide("Static");
+        // SAFETY: a window of ours, never shown, stands for the bar.
+        let bar = unsafe {
+            CreateWindowExW(WS_EX_TOOLWINDOW, stat.as_ptr(), null(), WS_POPUP, 0, 0, 10, 10, null_mut(), null_mut(), GetModuleHandleW(null()), null())
+        };
+        let sizes = [Rect::new(0, 0, 640, 47), Rect::new(0, 0, 210, 150)];
+        // No magnifier where no desktop shows (a service's session): nothing to try.
+        if behind(bar, sizes[0]).is_some() {
+            for i in 1..40 {
+                let r = sizes[i % 2];
+                let fb = behind(bar, r).expect("read again");
+                assert_eq!((fb.width, fb.height), (r.w, r.h));
+            }
+        }
+        // SAFETY: ours.
+        unsafe { DestroyWindow(bar) };
     }
 }
