@@ -2593,6 +2593,13 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   bottom kept; the new titles and small pictures show at once, the pictures fade from the old windows' into the
   new as the frame moves. Bevel95 reads the glass once for the screen-wide strip the tallest frame stands in, so
   the slide starts about 330 ms after the pointer came (the owner's PC, 2560x1440).
+- Aero Peek (100%, films of about 23 ms frames): 300 ms after the pointer came onto a preview, that window alone
+  shows over the desktop, the others gone (Windows 7 left their glass outlines; Windows 8 and later hide them);
+  moving to another preview peeks at it at once; the peek ends as the pointer leaves the previews. The Show desktop
+  button peeks at the desktop 580 ms after the pointer came onto it, until it leaves (its menu's Peek at desktop,
+  ticked by default, grayed without Aero; `seven_peek = no` clears it). The bar, the previews and Bevel95's desktop
+  stay above (DWMWA_EXCLUDED_FROM_PEEK). DWM's own call (dwmapi's ordinal 113, Explorer's) does it; a peek
+  outlives the process that began it, so the watcher ends any peek once the bar's process has ended.
 
 ## Windows 7's flyouts' Aero frame and the Aero box of hidden icons (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/flyout.rs`, `overflow.rs`)
 

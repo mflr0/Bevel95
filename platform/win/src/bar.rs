@@ -510,6 +510,8 @@ pub struct App {
     pub quick_search: QuickSearch,
     /// The battery's percentage stands beside its icon (Bevel95 Settings, Taskbar page).
     pub battery_percent: bool,
+    /// Resting on 7's Show desktop peeks at the desktop under Aero (its menu's Peek at desktop).
+    pub seven_peek: bool,
     /// Properties on the desktop's menu opens Windows' own display settings (Bevel95 Settings,
     /// Desktop page), not Display Properties.
     pub windows_display_settings: bool,
@@ -1101,6 +1103,7 @@ pub fn run() -> u32 {
     }
     steps.ok("window");
     BAR_HWND.store(bar as usize, Ordering::SeqCst);
+    crate::peek::keep(bar);
 
     // The watcher (restore-taskbar.exe beside the bar, 2026-12-08): it brings Windows' taskbar back
     // should this process end without doing so itself. Started once, never again: a second start of
@@ -1185,6 +1188,7 @@ pub fn run() -> u32 {
             group: settings.group,
             quick_search: settings.quick_search,
             battery_percent: settings.battery_percent,
+            seven_peek: settings.seven_peek,
             windows_display_settings: settings.windows_display_settings,
             seven_thick_lines: settings.seven_thick_lines,
             seven_aero: settings.seven_aero,
@@ -2015,6 +2019,11 @@ fn set_pointer(bar: HWND, now: Option<bevel_core::paint::PointerPart>) {
             Some(bevel_core::paint::PointerPart::Task(t)) => Some(t),
             _ => None,
         });
+        if matches!(now, Some(bevel_core::paint::PointerPart::ShowDesktop)) && with_app(|app| app.aero_glass() && app.seven_peek).unwrap_or(false) {
+            crate::peek::rest(crate::peek::Target::Desktop);
+        } else {
+            crate::peek::leave(true);
+        }
     }
 }
 
@@ -4560,6 +4569,11 @@ fn run_command(bar: HWND, code: usize, shift: bool) {
         }
         BarCommand::UndoArrange => window_list::undo_arrange(),
         BarCommand::ShowDesktop => quick_launch::show_desktop(),
+        BarCommand::PeekAtDesktop => {
+            let on = !with_app(|app| app.seven_peek).unwrap_or(true);
+            with_app(|app| app.seven_peek = on);
+            save_setting("seven_peek", if on { "yes" } else { "no" });
+        }
         BarCommand::TaskManager => window_list::launch(&bevel_winkit::shell::system_program("Taskmgr.exe")),
         // As the 7 box's "Customize..." line.
         BarCommand::CustomizeIcons => {
@@ -5069,6 +5083,7 @@ fn on_destroy(bar: HWND) {
     // A question of Quick Launch's goes too, doing nothing (with a file job still running the
     // process outlives this window, and the question would stay as a window that does not answer).
     bevel_winkit::confirm::close_asked();
+    crate::peek::end();
     desktop::hide();
     quick_launch::stop();
     tip::destroy();

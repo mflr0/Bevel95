@@ -238,7 +238,12 @@ pub fn open(bar: HWND, x: i32, y: i32, clock: bool) {
 /// at screen point (x, y).
 pub fn open_seven_menu(bar: HWND, orb: bool, x: i32, y: i32) {
     let (kind, menu) =
-        if orb { (Kind::SevenOrb, bar_menu::seven_orb_menu()) } else { (Kind::SevenShowDesktop, bar_menu::seven_show_desktop_menu()) };
+        if orb {
+            (Kind::SevenOrb, bar_menu::seven_orb_menu())
+        } else {
+            let (aero, peek) = with_app(|app| (app.aero_glass(), app.seven_peek)).unwrap_or((false, false));
+            (Kind::SevenShowDesktop, bar_menu::seven_show_desktop_menu(aero, peek))
+        };
     open_root(bar, kind, menu, MenuStyle::Popup, At::Point(x, y));
 }
 

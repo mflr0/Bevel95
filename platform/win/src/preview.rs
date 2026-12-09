@@ -5,9 +5,10 @@
 //! onto another button the pointer rests on (its windows taken, the old pictures fading into the
 //! new: `preview::between`), and stay while it is on them or on the button; half a second after it
 //! left both they fade out. On them: the entry under the pointer lights up and shows its close
-//! button; a click on an entry brings its window forward, on the close button closes it (asked as
-//! the window menu's Close does). A click on a stack's button shows them at once (Windows 7 Basic
-//! and the classic looks keep the list).
+//! button, and after a rest Aero Peek shows its window alone (`peek.rs`); a click on an entry
+//! brings its window forward, on the close button closes it (asked as the window menu's Close
+//! does). A click on a stack's button shows them at once (Windows 7 Basic and the classic looks
+//! keep the list).
 //!
 //! One layered window, made at the first use and kept, hidden while nothing shows; its timers
 //! run everything. The glass behind every place the frame can take is read when they show (the
@@ -130,6 +131,7 @@ fn window() -> HWND {
         log_win32("CreateWindowExW(previews)");
     } else {
         crate::glass::leave_out(hwnd);
+        crate::peek::keep(hwnd);
         STATE.with(|s| s.borrow_mut().hwnd = hwnd);
     }
     hwnd
@@ -373,8 +375,10 @@ fn prepare(hwnd: HWND, task: usize, windows: Vec<HWND>) -> Option<Open> {
     })
 }
 
-/// Takes the previews away at once (a press on the bar, a window brought forward from them).
+/// Takes the previews away at once (a press on the bar, a window brought forward from them), and
+/// any peek (`peek.rs`) with them.
 pub fn close() {
+    crate::peek::end();
     let (hwnd, open) = STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.pending = None;
@@ -536,9 +540,16 @@ fn pointer_at(hwnd: HWND, at: Option<(i32, i32)>) {
         o.on_previews = at.is_some();
         let before = o.pointer();
         o.under = at.and_then(|(x, y)| preview::entry_at(&o.layout, x, y));
-        Some(o.pointer() != before)
+        // Not while they slide: the entries move under the pointer.
+        let window = o.under.filter(|_| o.slide.is_none()).map(|u| o.windows[u.0]);
+        Some((o.pointer() != before, window))
     });
-    if changed == Some(true) {
+    let Some((changed, window)) = changed else { return };
+    match window {
+        Some(w) => crate::peek::rest(crate::peek::Target::Window(w)),
+        None => crate::peek::leave(false),
+    }
+    if changed {
         paint(hwnd);
     }
 }
