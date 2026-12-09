@@ -1046,6 +1046,7 @@ pub fn run() -> u32 {
         other(register_class(instance, tip::TIP_CLASS, Some(tip::tip_proc)));
         other(register_class(instance, volume_popup::VOLUME_CLASS, Some(volume_popup::volume_proc)));
         other(register_class(instance, crate::tray_box::TRAY_BOX_CLASS, Some(crate::tray_box::box_proc)));
+        other(register_class(instance, crate::seven_volume::SEVEN_VOLUME_CLASS, Some(crate::seven_volume::seven_volume_proc)));
         other(register_class(instance, crate::jump_list::JUMP_CLASS, Some(crate::jump_list::jump_proc)));
         other(register_class(instance, crate::preview::PREVIEW_CLASS, Some(crate::preview::preview_proc)));
         other(register_class(instance, desktop::DESKTOP_CLASS, Some(desktop::desktop_proc)));
@@ -4404,6 +4405,24 @@ pub fn tray_box_anchor() -> Option<(bevel_core::seven::Dpi, Scale, Vec<tray::Key
         let centre = app.placed.left + s.at(bevel_core::seven::overflow_centre(app.seven_native().unwrap_or_default(), arrow.x));
         let m = app.monitor;
         Some((dpi, app.seven_factor(), app.tray_hidden.clone(), centre, app.bar_top_on_screen(), Rect::new(m.left, m.top, rect_w(&m), rect_h(&m))))
+    })
+    .flatten()
+}
+
+/// Under the 7 style, where the flyout of Bevel95's speaker (`volume`) or network icon stands: the
+/// scale, the picture's enlargement (as `tray_box_anchor`), the icon's middle column on the screen,
+/// the bar's top and the monitor.
+pub fn seven_flyout_anchor(volume: bool) -> Option<(bevel_core::seven::Dpi, Scale, i32, i32, Rect)> {
+    with_app(|app| {
+        let dpi = app.seven_menu_dpi()?;
+        if app.bar_style != theme::BarStyle::Seven {
+            return None;
+        }
+        let i = app.tray_keys.iter().position(|&k| if volume { tray::is_volume(k) } else { k == NETWORK_KEY })?;
+        let r = *app.layout.as_ref()?.tray.get(i)?;
+        let centre = app.placed.left + app.bar_scale().at(r.x + (r.w - 1) / 2);
+        let m = app.monitor;
+        Some((dpi, app.seven_factor(), centre, app.bar_top_on_screen(), Rect::new(m.left, m.top, rect_w(&m), rect_h(&m))))
     })
     .flatten()
 }

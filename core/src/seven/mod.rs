@@ -38,6 +38,7 @@ pub mod menu;
 pub mod overflow;
 pub mod popup;
 pub mod preview;
+pub mod volume;
 
 use crate::art::{Look, Pic as ArtPic};
 use crate::fb::{Framebuffer, Icon, Rect};

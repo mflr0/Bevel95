@@ -2696,3 +2696,48 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   closing: it fades out as it sinks, 1 - t^2. Each filmed frame is the window at one opacity a, 5 q (1 - a) rows
   low, rounded (14 frames at 96 DPI; 40 (1 - a) at 192). Shift with the right-click opens the window menu instead.
 - PROVISIONAL: the Basic list (the box of hidden icons' 646464 frame, not captured).
+
+## Windows 7's volume flyout (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/volume.rs`)
+
+- Sources: the Windows 7 VM's captures at 96, 120, 144, 168 and 192 DPI, the flyout in every state (at rest, the
+  pointer on the picture, on the mute button, on "Mixer", each pressed, muted, the volume at 0, 40, 60 and 100%),
+  films of its opening, closing and hover fades at 96 DPI, and at 96 DPI the meter with 1 kHz tones of known
+  loudness playing; mmres.dll 3010 (the device), SndVol.exe 110 and 111 (the speaker, muted), aero.msstyles 917,
+  918, 919 (the thumb) and 924 (the channel). The core's face equals the captures within a unit on every pixel but
+  about ten per shot (at most 5 off), out of the tooltips Windows left fading in two shots, the meter's "ding" in
+  the shots where the volume moved, and the link's letters (below).
+- The face (white, inside the flyouts' frame: `flyout::border`): 68x289, 78x385, 98x481, 117x578, 127x616 at the
+  five DPIs, with the link band (the box of hidden icons' colours) 43 / 53 / 65 / 75 / 86 rows at its bottom.
+  Centred on the speaker's picture, its window's bottom `aero_gap` (8 / 10 / 12 / 14 / 16) above the bar. It
+  opens and closes at once.
+- The device's button (x, y in the face; 8 q + 7 by 8 q + 4): (14, 12), (16, 16), (20, 20), (24, 24), (26, 25);
+  its picture 8 q square (32 / 40 / 48 / 56 / 64: 48 shrunk to 40 and enlarged to 56 and 64 by Windows), 3 in
+  and 2 down. The mute button (8 q by 8 q - 2): (18, 198), (20, 264), (25, 329), (30, 395), (33, 421); its
+  speaker 4 q square at (2 q, 2 q - 1). Under the pointer a button's box fades in four steps over about 200 ms
+  (its border 255, 236, 217, 197, 178), and out the same; pressed, the darker box at once and the picture one
+  column right (not down). The boxes are cut from the captures.
+- The slider: the channel (x, y, w, h) (23, 68, 6, 117), (29, 90, 7, 158), (34, 111, 9, 200), (39, 131, 10,
+  245), (39, 139, 12, 262), 924's nine-grid (top row 9B9C9C, B0B0B0..., EEEFEF; sides B0B0B0 and FDFDFD, inside
+  E7EAEA; bottom row EEEFEF, FCFCFC..., FDFDFD). The thumb (x, top at 100%, w, h, rows to 0%): (21, 64, 19, 11,
+  114), (24, 86, 24, 12, 153), (31, 106, 26, 14, 195), (36, 125, 26, 14, 242), (39, 132, 26, 14, 261); its top
+  `round((1 - volume) x travel)` rows down; the theme's images (premultiplied) area-averaged from their content
+  to the thumb's size: state 4 (focused) at rest, 2 under the pointer and while held, 1 at half its alpha when
+  muted (no hot look then), the muted one a column wider and a row higher from 120 DPI. The keys move it 1%
+  (arrows) and 20% (Page Up / Down), Home 100%, End 0. The wedge and ticks right of the channel are cut from the
+  captures: (29, 64) 17x125, (36, 86) 16x165, (43, 106) 23x209, (49, 126) 29x255, (51, 134) 33x273.
+- The meter, in the channel (inner rows `h - 2`), from GetPeakValue (`peak`, before the volume): silent, the
+  channel as at rest; playing, from the bottom `round(peak x volume x inner)` rows green (none when muted), its
+  green from CC on its top row to 9A on its bottom one (columns: left 84 G 85, middle 33 G 33, right 8D (G+231)/2
+  8D), the channel's bottom row then C1DAC1 / 8CBF8C / C2DBC2; above it up to `round(peak x inner)` rows grey
+  (D5D7D7, C3C5C5, E6E6E6). Read every 30 ms.
+- "Mixer": Segoe UI 9 pt in 0066CC, its ink centred (rounded right), its top 17 / 21 / 27 / 30 / 36 rows down
+  the band; under the pointer underlined across the letters' advances 27 / 33 / 42 / 48 / 55 rows down the band.
+  Its letters are the 7 style's ClearType letters as everywhere: their levels are the VM's, but the VM's
+  ClearType contrast is Windows' default 1200 (gamma about 1.2: white on black 58, 102, 144, 182, 219 for levels
+  1 to 5, its GDI letters as its flyouts'), where the owner's Windows 7 PC, whose blend the 7 style keeps, is
+  tuned to 2200 (114, 155, 186, 212, 234): the link's partly covered pixels are lighter than the VM's by design.
+- Clicks: the picture opens the Sound window on Playback, the mute button mutes, "Mixer" the volume mixer. Its
+  tooltips ("Speakers: High Definition Audio Device", "Mute Speakers") are not drawn.
+- PROVISIONAL: the meter's colours at 120 to 192 DPI (measured at 96, assumed scaled with the channel); the
+  40-pixel device picture and the 28-pixel speakers (the shrinking filter is not known: from the captures, within
+  a few units); faint remains of the pictures in the device's box at 120 DPI and the mute box at 168.
