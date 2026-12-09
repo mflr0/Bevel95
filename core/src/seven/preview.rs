@@ -318,6 +318,50 @@ pub fn fade_out(ms: u32) -> u8 {
 pub const SHOW_AFTER_MS: u32 = 500;
 pub const HIDE_AFTER_MS: u32 = 500;
 
+/// The pointer moved on to another button while the previews show: after `SLIDE_AFTER_MS` they
+/// take that button's windows and slide over `SLIDE_MS`, quick then slow (`slid`), the old pictures
+/// fading out as the new ones fade in alike (the VM's films at 100%, both ways: 2 at 4 ms a pixel
+/// of a quarter of the screen, within 3% of 1 - (1 - t)^2 from 304 ms over 365 ms).
+pub const SLIDE_AFTER_MS: u32 = 300;
+pub const SLIDE_MS: f32 = 365.0;
+
+/// How far the previews slid (0 to 1) `ms` after they began.
+pub fn slid(ms: f32) -> f32 {
+    let t = (ms / SLIDE_MS).clamp(0.0, 1.0);
+    1.0 - (1.0 - t) * (1.0 - t)
+}
+
+/// How far `l`'s entries move to stand in a frame `frame`: centred across, kept at its bottom.
+fn shift(l: &Layout, frame: Rect) -> (i32, i32) {
+    ((frame.w - l.frame.w) / 2, frame.h - l.frame.h)
+}
+
+/// The previews `p` of the way (`slid`) from `from`'s place to `to`'s: the window's place and size
+/// in between (its bottom too), `to`'s entries in its frame (`shift`); `to` itself at 1.
+pub fn between(from: &Layout, to: &Layout, p: f32) -> Layout {
+    let mix = |a: i32, b: i32| a + ((b - a) as f32 * p).round() as i32;
+    let (a, b) = (from.window, to.window);
+    let (w, h) = (mix(a.w, b.w), mix(a.h, b.h));
+    let window = Rect::new(mix(a.x, b.x), mix(a.bottom(), b.bottom()) - h, w, h);
+    let frame = Rect::new(to.frame.x, to.frame.y, w - (b.w - to.frame.w), h - (b.h - to.frame.h));
+    let (dx, dy) = shift(to, frame);
+    let entries = to
+        .entries
+        .iter()
+        .map(|e| {
+            let m = |r: Rect| Rect::new(r.x + dx, r.y + dy, r.w, r.h);
+            Entry { entry: m(e.entry), picture: m(e.picture), icon: m(e.icon), close: m(e.close), title_x: e.title_x + dx, title_y: e.title_y + dy }
+        })
+        .collect();
+    Layout { geo: to.geo, window, frame, entries }
+}
+
+/// Where `from`'s pictures stand in `now` (`between`'s), as its entries do.
+pub fn pictures_in(from: &Layout, now: &Layout) -> Vec<Rect> {
+    let (dx, dy) = shift(from, now.frame);
+    from.entries.iter().map(|e| Rect::new(e.picture.x + dx, e.picture.y + dy, e.picture.w, e.picture.h)).collect()
+}
+
 fn along(steps: &[(u32, u32)], ms: u32) -> u8 {
     let k = steps.iter().rposition(|s| s.0 <= ms).unwrap_or(0);
     let (t0, a0) = steps[k];
@@ -369,6 +413,24 @@ mod tests {
         let l = layout(Dpi::P175, &[(576, 338); 3], Rect::new(369, 1638, 56, 64), 1638, screen()).unwrap();
         assert_eq!((l.window.x + l.frame.x, l.frame.w), (13, 1169));
         assert!(layout(Dpi::P175, &[(576, 338); 9], Rect::new(369, 1638, 56, 64), 1638, screen()).is_none());
+    }
+
+    /// From one button's previews to another's: the window between the two places, its bottom on
+    /// the bar's gap; the new entries in the moving frame, the old pictures carried along.
+    #[test]
+    fn the_previews_slide_from_button_to_button() {
+        let one = layout(Dpi::P100, &[(584, 362)], Rect::new(240, 1040, 62, 40), 1040, screen()).unwrap();
+        let two = layout(Dpi::P100, &[(584, 362), (300, 500)], Rect::new(430, 1040, 62, 40), 1040, screen()).unwrap();
+        assert_eq!(between(&one, &two, 1.0), two);
+        let start = between(&one, &two, 0.0);
+        assert_eq!((start.window, start.frame), (one.window, one.frame));
+        assert_eq!(pictures_in(&one, &start), [one.entries[0].picture]);
+        let half = between(&one, &two, 0.5);
+        assert_eq!(half.window.bottom(), two.window.bottom());
+        assert!(half.window.x > one.window.x.min(two.window.x) && half.window.w > one.window.w && half.window.w < two.window.w);
+        assert_eq!(half.entries[0].entry.y - half.frame.y - (half.frame.h - two.frame.h), two.entries[0].entry.y - two.frame.y);
+        assert_eq!((slid(0.0), slid(SLIDE_MS), slid(1000.0)), (0.0, 1.0, 1.0));
+        assert!(slid(SLIDE_MS / 2.0) > 0.7, "quick at first");
     }
 
     #[test]

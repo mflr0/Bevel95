@@ -1,19 +1,18 @@
 //! Windows 7's previews of a task button's windows (the 7 style's Aero look): the pointer resting
 //! on a running program's button for half a second shows, above it, a live picture of each of its
 //! windows (DWM's thumbnails, the window's own pixels as it draws them) in the frame the core lays
-//! out and paints (`bevel_core::seven::preview`, measured on the Windows 7 VM). They fade in, follow
-//! the pointer onto another button at once, and stay while it is on them or on the button; half a
-//! second after it left both they fade out. On them: the entry under the pointer lights up and
-//! shows its close button; a click on an entry brings its window forward, on the close button
-//! closes it (asked as the window menu's Close does). A click on a stack's button shows them at
-//! once (Windows 7 Basic and the classic looks keep the list).
+//! out and paints (`bevel_core::seven::preview`, measured on the Windows 7 VM). They fade in, slide
+//! onto another button the pointer rests on (its windows taken, the old pictures fading into the
+//! new: `preview::between`), and stay while it is on them or on the button; half a second after it
+//! left both they fade out. On them: the entry under the pointer lights up and shows its close
+//! button; a click on an entry brings its window forward, on the close button closes it (asked as
+//! the window menu's Close does). A click on a stack's button shows them at once (Windows 7 Basic
+//! and the classic looks keep the list).
 //!
 //! One layered window, made at the first use and kept, hidden while nothing shows; its timers
-//! run everything. The glass behind the frame is read when they show (the bar's glass leaves the
-//! window out, `glass::leave_out`).
-//! shortcut: no Aero Peek (Windows 7 showed only the window under the pointer after a rest: an
-//! undocumented call), no tooltip of a title cut short, and moving to another button shows its
-//! previews at once where Windows 7 slid the frame there; upgrade from films of the VM.
+//! run everything. The glass behind every place the frame can take is read when they show (the
+//! bar's glass leaves the window out, `glass::leave_out`).
+//! shortcut: no tooltip of a title cut short; upgrade from captures of the VM.
 //! shortcut: a minimized window is shown whole (its title bar too) at its restored size, since it
 //! has no client area to measure; upgrade by asking DWM for its client part.
 
@@ -46,10 +45,22 @@ use bevel_core::window_menu::WindowCommand;
 pub const PREVIEW_CLASS: &str = "Bevel95Preview";
 
 /// The window's timers: the pointer rested on a button, it left the button and the previews, a
-/// step of a fade (a 60 Hz screen's frame, as the bar's motion).
+/// step of a fade (a 60 Hz screen's frame, as the bar's motion), the pointer rested on another
+/// button, a step of the slide there.
 const SHOW: usize = 1;
 const HIDE: usize = 2;
 const FADE: usize = 3;
+const SWITCH: usize = 4;
+const SLIDE: usize = 5;
+
+/// The previews on their way from another button's: where they were, and the old pictures (shown
+/// fading out until the slide ends).
+struct Slide {
+    from: Layout,
+    thumbs: Vec<isize>,
+    client_only: Vec<bool>,
+    at: Instant,
+}
 
 struct Open {
     /// The button's index, its windows, and the thumbnail of each (0: DWM gave none).
@@ -62,7 +73,10 @@ struct Open {
     titles: Vec<String>,
     icons: Vec<Option<Icon>>,
     front: Vec<bool>,
+    /// The glass behind the frame, and the screen's rectangle it covers (`prepare`).
     glass: Framebuffer,
+    glass_at: Rect,
+    slide: Option<Slide>,
     /// The entry under the pointer and whether on its close button; where the left button went
     /// down (held).
     under: Option<(usize, bool)>,
@@ -79,7 +93,7 @@ struct Open {
 
 struct State {
     hwnd: HWND,
-    /// The button the pointer rests on, waiting for `SHOW`.
+    /// The button the pointer rests on, waiting for `SHOW` (or, previews showing, `SWITCH`).
     pending: Option<usize>,
     open: Option<Open>,
 }
@@ -130,23 +144,37 @@ pub fn pointer_on(task: Option<usize>) {
     if hwnd.is_null() {
         return;
     }
+    // SAFETY: our own window's timer (set again below when the pointer rests on another button).
+    unsafe { KillTimer(hwnd, SWITCH) };
     match (shown, task) {
         (Some((shown, _)), Some(t)) if shown == t => {
             STATE.with(|s| {
-                if let Some(o) = s.borrow_mut().open.as_mut() {
+                let mut s = s.borrow_mut();
+                s.pending = None;
+                if let Some(o) = s.open.as_mut() {
                     o.on_button = true;
                 }
             });
             stay(hwnd);
         }
-        // From one button to another: its previews at once, already showing.
+        // From one button to another: once the pointer rested there, its previews slide over.
         (Some(_), Some(t)) => {
-            let windows = group_windows(t);
-            open(t, windows, false);
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                s.pending = Some(t);
+                if let Some(o) = s.open.as_mut() {
+                    o.on_button = true;
+                }
+            });
+            stay(hwnd);
+            // SAFETY: our own window's timer.
+            unsafe { SetTimer(hwnd, SWITCH, preview::SLIDE_AFTER_MS, None) };
         }
         (Some((_, on_previews)), None) => {
             STATE.with(|s| {
-                if let Some(o) = s.borrow_mut().open.as_mut() {
+                let mut s = s.borrow_mut();
+                s.pending = None;
+                if let Some(o) = s.open.as_mut() {
                     o.on_button = false;
                 }
             });
@@ -206,7 +234,66 @@ fn open(task: usize, windows: Vec<HWND>, faded: bool) -> bool {
         return false;
     }
     close();
-    let Some((titles, dpi, button, bar_top, monitor, color, clear)) = with_app(|app| {
+    let Some(mut o) = prepare(hwnd, task, windows) else {
+        return false;
+    };
+    o.alpha = if faded { 0 } else { 255 };
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.pending = None;
+        s.open = Some(o);
+    });
+    paint(hwnd);
+    // SAFETY: our own window, shown without taking the focus, above the bar; the fade's timer.
+    unsafe {
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if faded {
+            SetTimer(hwnd, FADE, crate::bar::MOTION_MS, None);
+        }
+    }
+    true
+}
+
+/// The previews move on to task button `task`'s windows, sliding from where they show.
+fn slide_to(task: usize) {
+    let hwnd = window();
+    let windows = group_windows(task);
+    let Some(mut old) = STATE.with(|s| s.borrow_mut().open.take()) else { return };
+    // From where they stand (still sliding from a third button: from the way there).
+    let from = old.now().0;
+    if let Some(earlier) = old.slide.take() {
+        unregister(&earlier.thumbs);
+    }
+    if old.held.is_some() {
+        // SAFETY: our own window's capture.
+        unsafe { ReleaseCapture() };
+    }
+    let next = if windows.is_empty() { None } else { prepare(hwnd, task, windows) };
+    let Some(mut o) = next else {
+        // Nothing to show there: the old previews go.
+        STATE.with(|s| s.borrow_mut().open = Some(old));
+        close();
+        return;
+    };
+    o.alpha = old.alpha;
+    o.fading_out = old.fading_out;
+    o.fade_at = old.fade_at;
+    o.slide = Some(Slide { from, thumbs: old.thumbs, client_only: old.client_only, at: Instant::now() });
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.pending = None;
+        s.open = Some(o);
+    });
+    paint(hwnd);
+    // SAFETY: our own window's timer.
+    unsafe { SetTimer(hwnd, SLIDE, crate::bar::MOTION_MS, None) };
+}
+
+/// The previews of `windows` (task button `task`'s) laid out and their thumbnails made, shown at
+/// once, with the glass read behind every place their frame can take.
+fn prepare(hwnd: HWND, task: usize, windows: Vec<HWND>) -> Option<Open> {
+    let (titles, dpi, button, bar_top, monitor, color, clear) = with_app(|app| {
         if !app.aero_glass() {
             return None;
         }
@@ -216,9 +303,7 @@ fn open(task: usize, windows: Vec<HWND>, faded: bool) -> bool {
             .collect::<Vec<_>>();
         Some((titles, app.seven_menu_dpi()?, app.button_rect(task)?, app.bar_top(), app.monitor, app.seven_color, app.seven_transparency))
     })
-    .flatten() else {
-        return false;
-    };
+    .flatten()?;
     let bar = crate::bar::BAR_HWND.load(std::sync::atomic::Ordering::SeqCst) as HWND;
     // A thumbnail of each window, and the size of what it shows.
     let mut thumbs = Vec::new();
@@ -247,13 +332,16 @@ fn open(task: usize, windows: Vec<HWND>, faded: bool) -> bool {
     let screen = Rect::new(monitor.left, monitor.top, monitor.right - monitor.left, monitor.bottom - monitor.top);
     let Some(layout) = preview::layout(dpi, &sizes, button, bar_top, screen) else {
         unregister(&thumbs);
-        return false;
+        return None;
     };
-    let f = layout.frame;
-    let frame = Rect::new(layout.window.x + f.x, layout.window.y + f.y, f.w, f.h);
-    let Some(glass) = crate::glass::glass_at(bar, frame, &monitor, color, clear) else {
+    // The strip every frame stands in at this size (the tallest frame's, the screen's width): the
+    // same size each time, so its magnifier stays (`glass::behind`), and both places of a slide.
+    let g = layout.geo;
+    let tallest = g.above + g.max_h + g.below;
+    let glass_at = Rect::new(screen.x, bar_top - preview::GAP - tallest, screen.w, tallest);
+    let Some(glass) = crate::glass::glass_at(bar, glass_at, &monitor, color, clear) else {
         unregister(&thumbs);
-        return false;
+        return None;
     };
     let side = layout.geo.icon;
     let icons = windows
@@ -262,39 +350,27 @@ fn open(task: usize, windows: Vec<HWND>, faded: bool) -> bool {
         .collect();
     let in_front = window_list::active_window();
     let front = windows.iter().map(|&w| w == in_front).collect();
-    STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        s.pending = None;
-        s.open = Some(Open {
-            task,
-            windows,
-            thumbs,
-            client_only,
-            layout,
-            titles,
-            icons,
-            front,
-            glass,
-            under: None,
-            held: None,
-            on_button: true,
-            on_previews: false,
-            tracking: false,
-            fade_at: Instant::now(),
-            fading_out: false,
-            alpha: if faded { 0 } else { 255 },
-        })
-    });
-    paint(hwnd);
-    // SAFETY: our own window, shown without taking the focus, above the bar; the fade's timer.
-    unsafe {
-        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        if faded {
-            SetTimer(hwnd, FADE, crate::bar::MOTION_MS, None);
-        }
-    }
-    true
+    Some(Open {
+        task,
+        windows,
+        thumbs,
+        client_only,
+        layout,
+        titles,
+        icons,
+        front,
+        glass,
+        glass_at,
+        slide: None,
+        under: None,
+        held: None,
+        on_button: true,
+        on_previews: false,
+        tracking: false,
+        fade_at: Instant::now(),
+        fading_out: false,
+        alpha: 255,
+    })
 }
 
 /// Takes the previews away at once (a press on the bar, a window brought forward from them).
@@ -312,8 +388,13 @@ pub fn close() {
         KillTimer(hwnd, SHOW);
         KillTimer(hwnd, HIDE);
         KillTimer(hwnd, FADE);
+        KillTimer(hwnd, SWITCH);
+        KillTimer(hwnd, SLIDE);
         if let Some(o) = open {
             unregister(&o.thumbs);
+            if let Some(slide) = &o.slide {
+                unregister(&slide.thumbs);
+            }
             if o.held.is_some() {
                 ReleaseCapture();
             }
@@ -337,13 +418,20 @@ fn paint(hwnd: HWND) {
         let shown: Vec<Shown> = (0..o.windows.len())
             .map(|i| Shown { title: &o.titles[i], icon: o.icons[i].as_ref(), front: o.front[i] })
             .collect();
-        let (w, h) = (o.layout.window.w, o.layout.window.h);
-        let pointer = o.pointer();
-        let draw = |fb: &mut Framebuffer| preview::paint(fb, &o.layout, &o.glass, &shown, pointer);
+        let (now, _) = o.now();
+        let (w, h) = (now.window.w, now.window.h);
+        let pointer = if o.slide.is_some() { Pointer::default() } else { o.pointer() };
+        // The glass behind the frame where it stands now (inside what was read: `prepare`).
+        let at = Rect::new(now.window.x + now.frame.x - o.glass_at.x, now.window.y + now.frame.y - o.glass_at.y, now.frame.w, now.frame.h);
+        let mut glass = Framebuffer::new(now.frame.w, now.frame.h, 0);
+        let (x0, y0) = (at.x.max(0), at.y.max(0));
+        let part = Rect::new(x0, y0, at.right().min(o.glass.width) - x0, at.bottom().min(o.glass.height) - y0);
+        glass.blit_part(&o.glass, part, x0 - at.x, y0 - at.y);
+        let draw = |fb: &mut Framebuffer| preview::paint(fb, &now, &glass, &shown, pointer);
         let coverage = crate::layered::coverage_of(w, h, draw);
         let mut over_black = Framebuffer::new(w, h, 0xFF00_0000);
         draw(&mut over_black);
-        Some((o.layout.window, over_black, coverage, o.alpha))
+        Some((now.window, over_black, coverage, o.alpha))
     }) else {
         return;
     };
@@ -356,23 +444,33 @@ fn thumbnails(alpha: u8) {
     STATE.with(|s| {
         let s = s.borrow();
         let Some(o) = s.open.as_ref() else { return };
-        for ((&t, e), &client_only) in o.thumbs.iter().zip(&o.layout.entries).zip(&o.client_only) {
-            if t == 0 {
-                continue;
-            }
-            let p = e.picture;
-            let props = DWM_THUMBNAIL_PROPERTIES {
-                dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY,
-                rcDestination: RECT { left: p.x, top: p.y, right: p.right(), bottom: p.bottom() },
-                opacity: alpha,
-                fVisible: 1,
-                fSourceClientAreaOnly: i32::from(client_only),
-                ..Default::default()
-            };
-            // SAFETY: a thumbnail of ours and its properties.
-            unsafe { DwmUpdateThumbnailProperties(t, &props) };
+        let (now, slid) = o.now();
+        let share = |of: f32| (f32::from(alpha) * of).round() as u8;
+        let new = now.entries.iter().map(|e| e.picture);
+        lay(&o.thumbs, new, &o.client_only, share(slid));
+        if let Some(slide) = &o.slide {
+            lay(&slide.thumbs, preview::pictures_in(&slide.from, &now).into_iter(), &slide.client_only, share(1.0 - slid));
         }
     });
+}
+
+/// Lays thumbnails `thumbs` over `places` (the window's pixels) at the share `alpha`.
+fn lay(thumbs: &[isize], places: impl Iterator<Item = Rect>, client_only: &[bool], alpha: u8) {
+    for ((&t, p), &client_only) in thumbs.iter().zip(places).zip(client_only) {
+        if t == 0 {
+            continue;
+        }
+        let props = DWM_THUMBNAIL_PROPERTIES {
+            dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY,
+            rcDestination: RECT { left: p.x, top: p.y, right: p.right(), bottom: p.bottom() },
+            opacity: alpha,
+            fVisible: 1,
+            fSourceClientAreaOnly: i32::from(client_only),
+            ..Default::default()
+        };
+        // SAFETY: a thumbnail of ours and its properties.
+        unsafe { DwmUpdateThumbnailProperties(t, &props) };
+    }
 }
 
 /// The whole window and its thumbnails at the share `alpha`.
@@ -408,6 +506,18 @@ fn fade_step(hwnd: HWND) {
 }
 
 impl Open {
+    /// The previews where they stand now (on their way from another button's while they slide),
+    /// and how far they slid (1: not sliding).
+    fn now(&self) -> (Layout, f32) {
+        match &self.slide {
+            Some(s) => {
+                let p = preview::slid(s.at.elapsed().as_secs_f32() * 1000.0);
+                (preview::between(&s.from, &self.layout, p), p)
+            }
+            None => (self.layout.clone(), 1.0),
+        }
+    }
+
     /// The pointer as the previews show it: the entry it is on (while the button is held, the one
     /// it went down on, pressed while the pointer is still on that part).
     fn pointer(&self) -> Pointer {
@@ -516,6 +626,37 @@ pub unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
         }
         WM_TIMER if wparam == FADE => {
             fade_step(hwnd);
+            return 0;
+        }
+        WM_TIMER if wparam == SWITCH => {
+            // SAFETY: our own window's timer.
+            unsafe { KillTimer(hwnd, SWITCH) };
+            let rested = STATE.with(|s| s.borrow().pending);
+            if let Some(t) = rested.filter(|&t| crate::bar::resting_task() == Some(t)) {
+                slide_to(t);
+            }
+            return 0;
+        }
+        WM_TIMER if wparam == SLIDE => {
+            let ended = STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                let o = s.open.as_mut()?;
+                let over = o.slide.as_ref().is_some_and(|sl| sl.at.elapsed().as_secs_f32() * 1000.0 >= preview::SLIDE_MS);
+                Some(if over { o.slide.take() } else { None })
+            });
+            match ended {
+                Some(Some(old)) => {
+                    unregister(&old.thumbs);
+                    // SAFETY: our own window's timer.
+                    unsafe { KillTimer(hwnd, SLIDE) };
+                }
+                Some(None) => {}
+                // SAFETY: our own window's timer.
+                None => unsafe {
+                    KillTimer(hwnd, SLIDE);
+                },
+            }
+            paint(hwnd);
             return 0;
         }
         WM_MOUSEMOVE => {

@@ -2550,6 +2550,8 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   6805 at (0, -7); Show desktop solved from the captures over black and white.
 - Read: Bevel95 reads the screen behind the bar through Windows' magnifier with the bar left out of the
   magnifier's picture (the bar stays in screen captures), at the tick (100 ms) and every 15 ms while it changes.
+  One magnifier for each size read (the bar's, the previews', a flyout's; three at most, the one read least lately
+  made again): making one takes about 90 ms on the owner's PC, a read at its size 3 to 5.
 
 ## Windows 7's previews of a button's windows (Aero; measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/preview.rs`)
 
@@ -2585,6 +2587,12 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
 - Timings (150%): the previews show 500 ms after the pointer came onto the button, fade in over 120 ms (0, .47,
   .70, .87, .97, 1 at 24 ms steps); once the pointer left the button and the previews they stay 500 ms, then fade
   out over about 150 ms (1, .97, .87, .58, .30, .12, 0 at 24 ms steps).
+- From one button to another (100%, two films of 24 ms frames, both ways): 300 ms after the pointer came onto the
+  other button the previews take its windows and slide there over 365 ms, quick then slow (within 3% of 1 - (1 -
+  t)^2 from 304 ms; 1 - cos at 298 and 350 ms fits as well); the window's place and size go between the two, its
+  bottom kept; the new titles and small pictures show at once, the pictures fade from the old windows' into the
+  new as the frame moves. Bevel95 reads the glass once for the screen-wide strip the tallest frame stands in, so
+  the slide starts about 330 ms after the pointer came (the owner's PC, 2560x1440).
 
 ## Windows 7's flyouts' Aero frame and the Aero box of hidden icons (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/flyout.rs`, `overflow.rs`)
 

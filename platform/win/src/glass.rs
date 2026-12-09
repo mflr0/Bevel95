@@ -83,19 +83,30 @@ unsafe extern "system" fn shown(
     1
 }
 
-/// The magnifier: its host window (never shown), the magnifier in it (made again for each size),
-/// the bar it leaves out (null: its filter is set at the next read), the size it reads.
+/// One magnifier, made for the one size it reads and never resized: the bar it leaves out (null:
+/// its filter is set at the next read), and the read it last served.
 #[derive(Clone, Copy)]
-struct Mag {
-    host: HWND,
+struct Reader {
     mag: HWND,
     left_out: HWND,
     size: (i32, i32),
+    used: u32,
+}
+
+const NO_READER: Reader = Reader { mag: null_mut(), left_out: null_mut(), size: (0, 0), used: 0 };
+
+/// The magnifiers' host window (never shown) and one magnifier for each size read lately (the
+/// bar's, the previews', a flyout's): making one costs about 90 ms, a read at its size about 5.
+#[derive(Clone, Copy)]
+struct Mag {
+    host: HWND,
+    readers: [Reader; 3],
+    reads: u32,
 }
 
 thread_local! {
-    /// The magnifier; null until made.
-    static MAGNIFIER: Cell<Mag> = const { Cell::new(Mag { host: null_mut(), mag: null_mut(), left_out: null_mut(), size: (0, 0) }) };
+    /// The magnifiers; null until made.
+    static MAGNIFIER: Cell<Mag> = const { Cell::new(Mag { host: null_mut(), readers: [NO_READER; 3], reads: 0 }) };
     /// Our other windows the glass never shows (Windows 7's previews and box of hidden icons,
     /// which stand over the bar's top rows with their shadow: DWM's glass showed no window above it).
     static ALSO_OUT: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
@@ -108,15 +119,23 @@ pub fn leave_out(hwnd: HWND) {
             out.push(hwnd);
         }
     });
-    // The filter is set again at the next read.
-    MAGNIFIER.set(Mag { left_out: null_mut(), ..MAGNIFIER.get() });
+    refilter();
+}
+
+/// Each magnifier's filter is set again at its next read.
+fn refilter() {
+    let mut m = MAGNIFIER.get();
+    for r in &mut m.readers {
+        r.left_out = null_mut();
+    }
+    MAGNIFIER.set(m);
 }
 
 /// Takes `hwnd` off the windows left out (before it is destroyed: the magnifier refuses a list
 /// that names a window gone).
 pub fn let_in(hwnd: HWND) {
     ALSO_OUT.with_borrow_mut(|out| out.retain(|&w| w != hwnd));
-    MAGNIFIER.set(Mag { left_out: null_mut(), ..MAGNIFIER.get() });
+    refilter();
 }
 
 /// The screen's `r` without the window `bar`, read through Windows' magnifier. None: the
@@ -124,7 +143,7 @@ pub fn let_in(hwnd: HWND) {
 fn behind(bar: HWND, r: Rect) -> Option<Framebuffer> {
     let mut m = MAGNIFIER.get();
     // SAFETY: plain calls; the class names are valid null-terminated strings, the windows are ours.
-    unsafe {
+    let k = unsafe {
         let module = GetModuleHandleW(null());
         if m.host.is_null() {
             let stat = wide("Static");
@@ -152,38 +171,48 @@ fn behind(bar: HWND, r: Rect) -> Option<Framebuffer> {
         }
         // A magnifier whose window changes size after it read once fails inside Windows (an access
         // violation in magnification.dll, 2026-12-09: the bar's read, then a preview's): one is
-        // made for each size read instead.
-        if m.mag.is_null() || m.size != (r.w, r.h) {
-            if !m.mag.is_null() {
-                DestroyWindow(m.mag);
-            }
-            m.mag = CreateWindowExW(0, WC_MAGNIFIER, null(), WS_CHILD | WS_VISIBLE, 0, 0, r.w, r.h, m.host, null_mut(), module, null());
-            m.left_out = null_mut();
-            m.size = (r.w, r.h);
-            if m.mag.is_null() || MagSetImageScalingCallback(m.mag, Some(shown)) == 0 {
-                log("Aero: Windows' magnifier could not be made; the bar is drawn as Basic");
-                if !m.mag.is_null() {
-                    DestroyWindow(m.mag);
+        // made for each size read instead, in place of the one read least lately.
+        m.reads = m.reads.wrapping_add(1);
+        let k = match m.readers.iter().position(|x| !x.mag.is_null() && x.size == (r.w, r.h)) {
+            Some(k) => k,
+            None => {
+                let k = (0..m.readers.len()).min_by_key(|&k| if m.readers[k].mag.is_null() { 0 } else { m.readers[k].used }).unwrap_or(0);
+                if !m.readers[k].mag.is_null() {
+                    DestroyWindow(m.readers[k].mag);
                 }
-                MAGNIFIER.set(Mag { mag: null_mut(), ..m });
-                return None;
+                let mag = CreateWindowExW(0, WC_MAGNIFIER, null(), WS_CHILD | WS_VISIBLE, 0, 0, r.w, r.h, m.host, null_mut(), module, null());
+                if mag.is_null() || MagSetImageScalingCallback(mag, Some(shown)) == 0 {
+                    log("Aero: Windows' magnifier could not be made; the bar is drawn as Basic");
+                    if !mag.is_null() {
+                        DestroyWindow(mag);
+                    }
+                    m.readers[k] = NO_READER;
+                    MAGNIFIER.set(m);
+                    return None;
+                }
+                m.readers[k] = Reader { mag, left_out: null_mut(), size: (r.w, r.h), used: 0 };
+                k
             }
-        }
-    }
-    if m.left_out != bar {
+        };
+        m.readers[k].used = m.reads;
+        k
+    };
+    let reader = &mut m.readers[k];
+    if reader.left_out != bar {
         let mut out: Vec<HWND> = std::iter::once(bar).chain(ALSO_OUT.with_borrow(|o| o.clone())).collect();
-        // SAFETY: `m.mag` is our magnifier; `out` holds that many windows.
-        if unsafe { MagSetWindowFilterList(m.mag, MW_FILTERMODE_EXCLUDE, out.len() as i32, out.as_mut_ptr()) } == 0 {
+        // SAFETY: `reader.mag` is our magnifier; `out` holds that many windows.
+        if unsafe { MagSetWindowFilterList(reader.mag, MW_FILTERMODE_EXCLUDE, out.len() as i32, out.as_mut_ptr()) } == 0 {
             log("Aero: the magnifier would not leave the bar out");
             MAGNIFIER.set(m);
             return None;
         }
-        m.left_out = bar;
+        reader.left_out = bar;
     }
+    let mag = reader.mag;
     MAGNIFIER.set(m);
     let source = RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() };
-    // SAFETY: `m.mag` is our magnifier; its picture comes back through `shown`, within the call.
-    let read = unsafe { MagSetWindowSource(m.mag, source) != 0 };
+    // SAFETY: `mag` is our magnifier; its picture comes back through `shown`, within the call.
+    let read = unsafe { MagSetWindowSource(mag, source) != 0 };
     let fb = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).take();
     fb.filter(|f| read && f.width == r.w && f.height == r.h)
 }
