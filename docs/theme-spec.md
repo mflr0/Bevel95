@@ -2748,10 +2748,7 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   (D5D7D7, C3C5C5, E6E6E6). Read every 30 ms.
 - "Mixer": Segoe UI 9 pt in 0066CC, its ink centred (rounded right), its top 17 / 21 / 27 / 30 / 36 rows down
   the band; under the pointer underlined across the letters' advances 27 / 33 / 42 / 48 / 55 rows down the band.
-  Its letters are the 7 style's ClearType letters as everywhere: their levels are the VM's, but the VM's
-  ClearType contrast is Windows' default 1200 (gamma about 1.2: white on black 58, 102, 144, 182, 219 for levels
-  1 to 5, its GDI letters as its flyouts'), where the owner's Windows 7 PC, whose blend the 7 style keeps, is
-  tuned to 2200 (114, 155, 186, 212, 234): the link's partly covered pixels are lighter than the VM's by design.
+  Its letters are the 7 style's ClearType letters as everywhere (Windows 7's ClearType blend, below).
 - Clicks: the picture opens the Sound window on Playback, the mute button mutes, "Mixer" the volume mixer. Its
   tooltips ("Speakers: High Definition Audio Device", "Mute Speakers") are not drawn.
 - PROVISIONAL: the meter's colours at 120 to 192 DPI (measured at 96, assumed scaled with the channel); the
@@ -2786,12 +2783,25 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
 - "Open Network and Sharing Center": Segoe UI 9 pt in 0066CC, ink from 41 / 52 / 62 / 72 / 80 and 17 / 23 / 27 /
   33 / 36 rows down the band; under the pointer underlined 27 / 35 / 43 / 51 / 56 rows down the band from its
   first ink column to its last but one. A click opens the Network and Sharing Center.
-- The letters are the 7 style's ClearType letters (the volume flyout's note on the VM's contrast of 1200 against
-  the owner's 2200 holds here: the partly covered pixels are lighter than the VM's by design).
+- The letters are the 7 style's ClearType letters (Windows 7's ClearType blend, below).
 - PROVISIONAL: the Work, Public and unidentified pictures were not seen on the VM (only Home), and a domain
   network wears Work's; the refresh button's hover switches at once (the captures are stills) and does not keep
   its hot look while it holds the focus after a click, as Windows' does; the rows of several networks (the
   markup's, not measured).
+
+## Windows 7's ClearType blend (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/cleartype.rs`)
+
+- The 7 style's letters (Segoe UI with ClearType: the bar, the Start menu, the menus, the flyouts, the Jump List)
+  are laid over their background as a stock Windows 7 lays them: ClearType contrast 1200, Windows' default
+  (white on black 0, 58, 102, 144, 182, 219, 255 for the levels 0 to 6). Until 2026-12-09 they followed the owner's
+  Windows 7 Reference PC, tuned to 2200 (114, 155, 186, 212, 234), whose partly covered pixels came out lighter:
+  black on the menus' F0F0F0 gave 221, 200, 175, 145, 106 for the levels 1 to 5, a stock Windows 7 206, 171, 135,
+  96, 54.
+- The table (`art/assets/fonts/cleartype-blend.bin`): for each of the twelve inks the style draws with (00, FF, 6D,
+  57, 28, 45, 4B, 02, 15, 71, 70, C0, each as a grey), every background grey 0..=255 and every level, the value
+  GDI itself gave in the VM, drawing Segoe UI 12 px "WMag" into a 32-bit DIB (the levels from the same words white
+  on black); the value seen most often where a level gave two (0.7% of the readings). Checked on 144 coloured
+  backgrounds: 99.6% of 133 000 channels as the table says, the rest a step off.
 
 ## The look's mouse pointers (read 2026-12-08 from each Windows' own files; `art/src/system_pointers.rs`)
 Each Windows' default pointers, cut to their visible pixels: width x height and the hot spot (x, y) inside that cut,
