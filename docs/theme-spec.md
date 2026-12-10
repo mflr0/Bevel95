@@ -2587,9 +2587,11 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   TaskBand2's own (1014; TaskBand2Composited overrides only parts 1 and 2); the orb at 100% is explorer.exe's
   6805 at (0, -7); Show desktop solved from the captures over black and white.
 - Read: Bevel95 reads the screen behind the bar through Windows' magnifier with the bar left out of the
-  magnifier's picture (the bar stays in screen captures), on a thread of its own (`glass::watch`): every 100 ms
-  while what is behind stays still, and at most every 16.7 ms (a 60 Hz screen's frame) for 30 reads after it
-  changed; each change is blurred there and the bar painted. A read at the bar's size (2,580×47) takes 13.3 ms on
+  magnifier's picture (the bar stays in screen captures), on a thread of its own (`glass::watch`), which makes every
+  read of the program (the magnifier serves only the first thread that used it: on a second one
+  `MagSetImageScalingCallback` fails, 2026-12-10): every 100 ms while what is behind stays still, at once when a
+  window moves, shows, hides or comes to the front (a WinEvent hook), and at most every 16.7 ms (a 60 Hz screen's
+  frame) for 30 reads after it changed; each change is blurred there and the bar painted. A read at the bar's size (2,580×47) takes 13.3 ms on
   the owner's PC (2026-12-10, `examples/frame_cost.rs`: four of its 300 Hz screen's frames; 1 to 4 ms of
   processor), the blur 3 ms: on the bar's thread, as until then, they held every animation back while the screen
   behind moved. Its magnifiers are made again when the windows left out change (a magnifier that has read takes a

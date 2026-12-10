@@ -17,7 +17,7 @@
 
 use std::cell::Cell;
 use std::ptr::{null, null_mut};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock, mpsc};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -26,12 +26,15 @@ use bevel_core::seven::glass::{self, Colorization, REACH_X, REACH_Y};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::{HRGN, InvalidateRect};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows_sys::Win32::UI::Magnification::{
     MAGIMAGEHEADER, MW_FILTERMODE_EXCLUDE, MagInitialize, MagSetImageScalingCallback, MagSetWindowFilterList,
     MagSetWindowSource, WC_MAGNIFIER,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, DispatchMessageW, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, SetLayeredWindowAttributes,
+    CHILDID_SELF, CreateWindowExW, DestroyWindow, DispatchMessageW, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, LWA_ALPHA, MSG, OBJID_WINDOW, PM_REMOVE, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, PeekMessageW, SetLayeredWindowAttributes,
     WS_CHILD, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
@@ -174,12 +177,17 @@ pub fn screen(r: Rect) -> Option<Framebuffer> {
 /// by a magnifier made for it: one that has read takes a new list of windows only later (100 ms
 /// later it had, at once it had not: 2026-12-10, Windows 11), so it read them still there.
 pub fn screen_without(r: Rect, out: &[HWND]) -> Option<Framebuffer> {
+    let out: Vec<usize> = out.iter().map(|&w| w as usize).collect();
+    on_glass(move || read_without(r, &out)).flatten()
+}
+
+fn read_without(r: Rect, out: &[usize]) -> Option<Framebuffer> {
     let host = MAGNIFIER.get().host;
     if host.is_null() || r.w <= 0 || r.h <= 0 {
         return None;
     }
     let bar = crate::bar::BAR_HWND.load(std::sync::atomic::Ordering::SeqCst) as HWND;
-    let mut left_out: Vec<HWND> = left_out(bar).into_iter().chain(out.iter().copied()).collect();
+    let mut left_out: Vec<HWND> = left_out(bar).into_iter().chain(out.iter().map(|&w| w as HWND)).collect();
     // SAFETY: our own magnifier, made, given its list and read once, then destroyed; `left_out` holds
     // that many windows; its picture comes back through `shown`, within the call.
     unsafe {
@@ -196,9 +204,50 @@ pub fn screen_without(r: Rect, out: &[HWND]) -> Option<Framebuffer> {
     }
 }
 
-/// The screen's `r` without the window `bar`, read through Windows' magnifier. None: the
-/// magnifier could not be made or read (logged).
+/// The screen's `r` without the window `bar`, read through Windows' magnifier on the glass's
+/// thread. None: the magnifier could not be made or read (logged).
 fn behind(bar: HWND, r: Rect) -> Option<Framebuffer> {
+    let bar = bar as usize;
+    on_glass(move || read_behind(bar as HWND, r)).flatten()
+}
+
+/// A read for the glass's thread; it sends its own answer back.
+type Job = Box<dyn FnOnce() + Send>;
+
+static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+
+thread_local! {
+    /// True on the glass's thread.
+    static ON_GLASS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `job` on the glass's thread, where every magnifier is: Windows' magnifier serves only the
+/// first thread that used it (on a second, `MagSetImageScalingCallback` fails: 2026-12-10,
+/// Windows 11; the bar's glass then never changed). None: the thread could not start or answer.
+fn on_glass<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    if ON_GLASS.get() {
+        return Some(job());
+    }
+    let (tx, rx) = mpsc::channel();
+    JOBS.get_or_init(start)
+        .send(Box::new(move || {
+            let _ = tx.send(job());
+        }))
+        .ok()?;
+    rx.recv_timeout(Duration::from_secs(2)).ok()
+}
+
+/// The glass's thread: the reads asked of it, and the bar's glass kept (`serve`).
+fn start() -> mpsc::Sender<Job> {
+    let (tx, rx) = mpsc::channel();
+    if let Err(e) = bevel_winkit::worker::spawn("glass", move || serve(&rx)) {
+        log(&format!("Aero: the glass's thread could not start ({e}); the bar is drawn as Basic"));
+    }
+    tx
+}
+
+/// Reads the screen behind `bar` at `r` (on the glass's thread).
+fn read_behind(bar: HWND, r: Rect) -> Option<Framebuffer> {
     let mut m = MAGNIFIER.get();
     // SAFETY: plain calls; the class names are valid null-terminated strings, the windows are ours.
     let k = unsafe {
@@ -316,58 +365,99 @@ fn make(w: &Watch, around: &Framebuffer) -> Framebuffer {
     g
 }
 
-/// Starts the thread that keeps the bar's glass: it reads the screen behind the bar every 100 ms,
-/// and at most every 16.7 ms (a 60 Hz screen's frame) once it changed until it stays still for
-/// `STILL_READS` reads; each change is made into glass there and the bar painted. Its magnifiers
-/// are made again when the windows left out change: one that has read takes a new list only about
-/// 100 ms later (2026-12-10, Windows 11), and the bar's glass showed a preview or a flyout that
-/// had just opened over it, then lost it.
+/// Starts the glass's thread, which keeps the bar's glass: it reads the screen behind the bar
+/// every 100 ms, at once when a window moved, showed, hid or came to the front (a hook), and at most
+/// every 16.7 ms (a 60 Hz screen's frame) once it changed until it stays still for `STILL_READS`
+/// reads; each change is made into glass there and the bar painted. Its magnifiers are made again
+/// when the windows left out change: one that has read takes a new list only about 100 ms later
+/// (2026-12-10, Windows 11), and the bar's glass showed a preview or a flyout that had just opened
+/// over it, then lost it. Called on the bar's thread (the hook's).
 pub fn watch() {
-    const STILL_READS: u32 = 30;
-    let spawned = bevel_winkit::worker::spawn("glass", || {
-        let (mut still, mut changes) = (STILL_READS, OUT_CHANGES.load(Ordering::SeqCst));
-        let (mut reads, mut steps) = (crate::frame::Times::new("Aero: the glass's reads"), crate::frame::Times::new("Aero: the glass's steps (read, blur)"));
-        loop {
-            let began = Instant::now();
-            // The thread's own windows (the magnifiers' host) answer the messages sent them.
-            let mut msg = MSG::default();
-            // SAFETY: a plain message pump of this thread.
-            while unsafe { PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) } != 0 {
-                unsafe { DispatchMessageW(&msg) };
+    JOBS.get_or_init(start);
+    // SAFETY: hooks of this thread, which pumps messages; `moved` only notes the time.
+    unsafe {
+        for (first, last) in [(EVENT_OBJECT_SHOW, EVENT_OBJECT_LOCATIONCHANGE), (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND)] {
+            if SetWinEventHook(first, last, null_mut(), Some(moved), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS).is_null() {
+                log("Aero: the glass could not hear windows move; it reads every 100 ms");
             }
-            let watch = *WATCH.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(w) = watch else {
-                std::thread::sleep(Duration::from_millis(100));
-                continue;
-            };
-            let now_changes = OUT_CHANGES.load(Ordering::SeqCst);
-            if now_changes != changes {
-                changes = now_changes;
-                forget_readers();
-            }
-            let Some(around) = behind(w.hwnd as HWND, reach(w.bar, w.monitor)) else {
-                std::thread::sleep(Duration::from_millis(100));
-                continue;
-            };
-            let read = began.elapsed();
-            let same = MADE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|m| m.watch == w && m.around == around);
-            if same {
-                still = still.saturating_add(1);
-            } else {
-                still = 0;
-                let glass = make(&w, &around);
-                *MADE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Made { watch: w, around, glass });
-                // SAFETY: the bar's window, only a repaint queued (from any thread).
-                unsafe { InvalidateRect(w.hwnd as HWND, null(), 0) };
-            }
-            reads.add(read);
-            steps.add(began.elapsed());
-            let pause = if still >= STILL_READS { Duration::from_millis(100) } else { Duration::from_micros(16_667) };
-            std::thread::sleep(pause.saturating_sub(began.elapsed()));
         }
-    });
-    if let Err(e) = spawned {
-        log(&format!("Aero: the glass's thread could not start ({e}); the glass is read at each paint"));
+    }
+}
+
+/// When a window first moved since the glass's thread last looked.
+static MOVED: Mutex<Option<Instant>> = Mutex::new(None);
+
+unsafe extern "system" fn moved(_: HWINEVENTHOOK, _: u32, _: HWND, object: i32, child: i32, _: u32, _: u32) {
+    if object != OBJID_WINDOW || child != CHILDID_SELF as i32 || WATCH.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+        return;
+    }
+    let first = {
+        let mut at = MOVED.lock().unwrap_or_else(|e| e.into_inner());
+        let first = at.is_none();
+        at.get_or_insert_with(Instant::now);
+        first
+    };
+    if first && let Some(jobs) = JOBS.get() {
+        // Wakes the thread.
+        let _ = jobs.send(Box::new(|| {}));
+    }
+}
+
+fn serve(jobs: &mpsc::Receiver<Job>) {
+    const STILL_READS: u32 = 30;
+    ON_GLASS.set(true);
+    let (mut still, mut changes, mut next, mut since) = (STILL_READS, OUT_CHANGES.load(Ordering::SeqCst), Instant::now(), None);
+    let (mut reads, mut steps) = (crate::frame::Times::new("Aero: the glass's reads"), crate::frame::Times::new("Aero: the glass's steps (read, blur)"));
+    let mut lag = crate::frame::Times::new("Aero: from a window's move to the bar's glass made");
+    loop {
+        // The thread's own windows (the magnifiers' host) answer the messages sent them.
+        let mut msg = MSG::default();
+        // SAFETY: a plain message pump of this thread.
+        while unsafe { PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) } != 0 {
+            unsafe { DispatchMessageW(&msg) };
+        }
+        if let Some(at) = MOVED.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            (still, next, since) = (0, Instant::now(), since.or(Some(at)));
+        }
+        match jobs.recv_timeout(next.saturating_duration_since(Instant::now())) {
+            Ok(job) => {
+                job();
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        let began = Instant::now();
+        next = began + Duration::from_millis(100);
+        let watch = *WATCH.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(w) = watch else { continue };
+        let now_changes = OUT_CHANGES.load(Ordering::SeqCst);
+        if now_changes != changes {
+            changes = now_changes;
+            forget_readers();
+        }
+        let Some(around) = read_behind(w.hwnd as HWND, reach(w.bar, w.monitor)) else { continue };
+        let read = began.elapsed();
+        let same = MADE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|m| m.watch == w && m.around == around);
+        if same {
+            still = still.saturating_add(1);
+        } else {
+            still = 0;
+            let glass = make(&w, &around);
+            *MADE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Made { watch: w, around, glass });
+            // SAFETY: the bar's window, only a repaint queued (from any thread).
+            unsafe { InvalidateRect(w.hwnd as HWND, null(), 0) };
+            if let Some(at) = since.take() {
+                lag.add(at.elapsed());
+            }
+        }
+        reads.add(read);
+        steps.add(began.elapsed());
+        if still < STILL_READS {
+            next = began + Duration::from_micros(16_667);
+        } else {
+            since = None;
+        }
     }
 }
 
@@ -456,14 +546,18 @@ mod tests {
                     CreateWindowExW(WS_EX_TOOLWINDOW, stat.as_ptr(), null(), WS_POPUP, 0, 0, 10, 10, null_mut(), null_mut(), GetModuleHandleW(null()), null())
                 };
                 // No magnifier where no desktop shows (a service's session): nothing to try.
-                let all = behind(bar, r).is_none() || (0..10).all(|_| behind(bar, r).is_some_and(|fb| (fb.width, fb.height) == (r.w, r.h)));
+                let all = (0..10).all(|_| behind(bar, r).is_some_and(|fb| (fb.width, fb.height) == (r.w, r.h)));
                 // SAFETY: ours.
                 unsafe { DestroyWindow(bar) };
                 all
             }
         };
+        // The bar's thread reads first, as in the app (its first paint); then both at once.
+        if !read(Rect::new(0, 0, 200, 30))() {
+            return; // no magnifier where no desktop shows (a service's session)
+        }
         let other = std::thread::spawn(read(Rect::new(0, 0, 300, 47)));
         assert!(read(Rect::new(0, 0, 200, 30))());
-        assert!(other.join().unwrap());
+        assert!(other.join().unwrap(), "the watcher's thread could not read");
     }
 }
