@@ -141,6 +141,8 @@ fn show_placed(owner: HWND, text: &str, bar_tip: bool, place: &Placer) {
             return;
         }
         TIP.store(hwnd as usize, Ordering::SeqCst);
+        // Kept out of the 7 bar's glass, as the menus are, or the bar shows it glowing under it.
+        crate::glass::leave_out(hwnd);
     }
     // Its picture with each pixel's see-through share (brief 125; before, the whole window was
     // made opaque once): a layered window shows nothing until it is given one, and gets no
