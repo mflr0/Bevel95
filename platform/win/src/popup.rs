@@ -32,7 +32,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT,
-    VK_SHIFT, VK_UP,
+    VK_BACK, VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, IsWindow, KillTimer, MA_NOACTIVATE,
@@ -53,6 +53,8 @@ const HOVER_MS: u32 = 300;
 const HOVER_TIMER: usize = 1;
 /// A scrolling menu steps while the pointer rests on one of its strips (`paint::scroll_pace`).
 const SCROLL_TIMER: usize = 2;
+/// 7's Start menu cross-fades between the programs and All Programs (`Popup::fade`).
+const FADE_TIMER: usize = 3;
 /// A layered menu (XP's and 7's Start menus, brief 125) presents its picture again: posted to the
 /// menu's own window by `repaint` (Windows sends a layered window no WM_PAINT), so the picture
 /// shows the menu as it stands once the change being handled is complete. Private to the menu
@@ -137,6 +139,9 @@ pub enum Kind {
     /// A live test's long menu (`open_test_long_menu`), by its folders' indices from the top: its
     /// entries start nothing.
     Test(Vec<usize>),
+    /// Windows 7's language menu (`open_language_menu`): entry i switches the window that was in
+    /// front at the press to language `languages[i]` (a keyboard layout).
+    Language(u64, Vec<isize>),
 }
 
 /// The folder trees that cascade from the Start menu (`App::start_tree`).
@@ -176,6 +181,9 @@ pub struct Popup {
     /// 7's Start menu under Aero: the glass behind its window's glass part (`seven_glass`, read as
     /// it opens) and its monitor.
     aero: Option<(Framebuffer, Rect)>,
+    /// 7's Start menu switching to or from All Programs: the picture it showed (and its coverage)
+    /// fading into the new one since then (`seven_start::switch_fade`).
+    fade: Option<(Framebuffer, Vec<u8>, std::time::Instant)>,
 }
 
 impl Popup {
@@ -302,6 +310,27 @@ pub fn open_quick_list(bar: HWND, all: bool) {
 /// Whether Windows 2000's Quick Launch list is open.
 pub fn quick_list_open() -> bool {
     with_app(|app| app.menus.first().is_some_and(Popup::is_quick_list)).unwrap_or(false)
+}
+
+/// Opens Windows 7's language menu for a press at screen point (x, y) on the language button: the
+/// input languages' keyboard layouts, the one of `front` (the window in front at the press)
+/// checked.
+pub fn open_language_menu(bar: HWND, front: u64, x: i32, y: i32) {
+    let languages = crate::language::layouts();
+    let current = crate::language::current();
+    let entries = languages
+        .iter()
+        .map(|&hkl| MenuEntry {
+            mark: (hkl == current).then_some(paint::Mark::Check),
+            ..MenuEntry::item(&escape_access_keys(&crate::language::menu_name(hkl, &languages)), None)
+        })
+        .collect();
+    open_root(bar, Kind::Language(front, languages), Menu::new(entries), MenuStyle::Popup, At::Point(x, y));
+}
+
+/// Whether Windows 7's language menu is open (a press on its button then only closes it).
+pub fn language_open() -> bool {
+    with_app(|app| app.menus.first().is_some_and(|p| matches!(p.kind, Kind::Language(..)))).unwrap_or(false)
 }
 
 /// Opens the list of windows of task button `index`, above the button.
@@ -731,7 +760,7 @@ fn show_root(bar: HWND, kind: Kind, menu: Menu, style: MenuStyle, layout: MenuLa
     let scale = with_app(|app| finals_scale(app, style)).unwrap_or_default();
     let finals = start_finals(&kind, &mut menu, &layout, scale);
     let aero = seven_glass(bar, &menu, rect);
-    let popup = Popup { hwnd, kind, menu, style, layout, rect, parent_entry: None, previous, tracking: false, finals, layered, coverage: Vec::new(), pending: false, aero };
+    let popup = Popup { hwnd, kind, menu, style, layout, rect, parent_entry: None, previous, tracking: false, finals, layered, coverage: Vec::new(), pending: false, aero, fade: None };
     with_app(|app| app.menus.push(popup));
     if layered {
         // A layered window shows nothing until it is given its picture.
@@ -980,6 +1009,7 @@ fn seven_open_all(level: usize, highlight_first: bool) {
         return;
     };
     let rows = seven_list_rows(&tree, &[], era, side);
+    start_fade(level);
     seven_change(level, |menu| {
         bevel_core::seven_start::open_list(menu, bevel_core::seven::menu::List { rows, top: 0, open: Vec::new() });
         if highlight_first {
@@ -996,6 +1026,7 @@ fn seven_open_all(level: usize, highlight_first: bool) {
 
 /// Back (Windows 7, brief 120): the programs again, their pictures at their final size.
 fn seven_back(level: usize) {
+    start_fade(level);
     seven_change(level, bevel_core::seven_start::close_list);
     with_app(|app| {
         let scale = app.menus.get(level).map(|p| finals_scale(app, p.style))?;
@@ -1201,6 +1232,7 @@ fn open_child(level: usize, index: usize, highlight_first: bool) {
         layered: false,
         coverage: Vec::new(),
         pending: false,
+        fade: None,
         aero: None,
     };
     with_app(|app| app.menus.push(popup));
@@ -1328,7 +1360,7 @@ fn create(owner: HWND, rect: Rect, submenu: bool, layered: bool) -> Option<HWND>
 /// a change behind it if that shows.
 fn seven_glass(bar: HWND, menu: &Menu, rect: Rect) -> Option<(Framebuffer, Rect)> {
     let body = bevel_core::seven_start::glass_rect(menu)?;
-    let r = Rect::new(rect.x + body.x, rect.y + body.y, body.w, body.h);
+    let r =Rect::new(rect.x + body.x, rect.y + body.y, body.w, body.h);
     let (monitor, color, clear) = with_app(|app| (app.monitor, app.seven_color, app.seven_transparency))?;
     let glass = crate::glass::bare_glass_at(bar, r, &monitor, color, clear).or_else(|| crate::glass::bare_glass_at(bar, r, &monitor, color, false))?;
     let m = Rect::new(monitor.left, monitor.top, monitor.right - monitor.left, monitor.bottom - monitor.top);
@@ -1447,6 +1479,8 @@ enum Action {
     Desktop(bevel_core::desktop::DesktopCommand, u32),
     /// An entry of the menu on a Quick Launch icon, and the icon.
     QuickItem(crate::quick_launch::Target, bevel_core::quick_launch::IconEntry),
+    /// A language of Windows 7's language menu, for the window that was in front.
+    Language(u64, isize),
 }
 
 /// Runs entry `index` of the menu at `level`.
@@ -1591,6 +1625,13 @@ fn choose(level: usize, index: usize) {
                 seven_back(level);
                 return;
             }
+            // The search (2026-12-10): a result, a header or "See more results"; a click in the
+            // box only puts the caret there (Windows 7), so nothing happens.
+            Some(bevel_core::seven_start::Item::Result(i)) => {
+                seven_search_choose(level, i);
+                return;
+            }
+            Some(bevel_core::seven_start::Item::Search) => return,
             Some(item) => match crate::bar::seven_start_place(item) {
                 Some(place) => Action::Open(place),
                 None => {
@@ -1707,6 +1748,10 @@ fn choose(level: usize, index: usize) {
         },
         // Handled above (it starts nothing).
         Kind::Test(_) => return,
+        Kind::Language(front, languages) => match languages.get(index) {
+            Some(&hkl) => Action::Language(front, hkl),
+            None => return,
+        },
     };
     let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
     match action {
@@ -1802,6 +1847,11 @@ fn choose(level: usize, index: usize) {
             }
             destroy(menus);
         }
+        // The focus goes back to the window that was in front, then that window switches.
+        Action::Language(front, hkl) => {
+            close(true);
+            crate::language::switch(front as HWND, hkl);
+        }
         // An icon's Open starts it while the vanished menu still has the focus (so the program may
         // come to the front); Delete and Properties after the menu has closed.
         Action::QuickItem(target, entry) => {
@@ -1830,6 +1880,22 @@ fn entry_at(hwnd: HWND, x: i32, y: i32) -> Option<usize> {
         let popup = app.menus.iter().find(|p| p.hwnd == hwnd)?;
         let (s, l) = (popup_scale(app, popup.style), &popup.layout);
         l.hit(&popup.menu, popup.style, s.old_in(x, l.width), s.old_in(y, l.height))
+    })
+    .flatten()
+}
+
+/// Whether a point of the menu at `hwnd` (its window's pixels) is on its user picture: XP's
+/// (`Some(false)`) or 7's (`Some(true)`) Start menu.
+fn on_account_picture(hwnd: HWND, x: i32, y: i32) -> Option<bool> {
+    with_app(|app| {
+        let popup = app.menus.iter().find(|p| p.hwnd == hwnd)?;
+        let (s, l) = (popup_scale(app, popup.style), &popup.layout);
+        let (x, y) = (s.old_in(x, l.width), s.old_in(y, l.height));
+        match popup.kind {
+            Kind::SevenStart(..) => bevel_core::seven_start::on_picture(&popup.menu, x, y).then_some(true),
+            Kind::XpStart(..) => bevel_core::xp_start::on_picture(x, y).then_some(false),
+            _ => None,
+        }
     })
     .flatten()
 }
@@ -1889,9 +1955,18 @@ fn mouse_move(hwnd: HWND, x: i32, y: i32) {
         }
     }
     if set_hover(level, entry_at(hwnd, x, y)) {
-        // Hovering decides after a moment whether a submenu opens or closes.
+        seven_search_pointer(level);
+        // Hovering decides after a moment whether a submenu opens or closes (7's All Programs
+        // after its own longer moment).
+        let all = with_app(|app| {
+            let popup = &app.menus[level];
+            matches!(popup.kind, Kind::SevenStart(..))
+                && popup.menu.hover.and_then(|i| bevel_core::seven_start::item_at(&popup.menu, i)) == Some(bevel_core::seven_start::Item::AllPrograms)
+        })
+        .unwrap_or(false);
+        let ms = if all { bevel_core::seven_start::ALL_PROGRAMS_HOVER_MS } else { HOVER_MS };
         // SAFETY: a timer on our own window.
-        unsafe { SetTimer(hwnd, HOVER_TIMER, HOVER_MS, None) };
+        unsafe { SetTimer(hwnd, HOVER_TIMER, ms, None) };
     }
 }
 
@@ -2027,12 +2102,236 @@ fn show_keys() {
     }
 }
 
+// ---- Windows 7's Start menu search (`bevel_core::seven::search`, measured 2026-12-10) ----
+
+/// Whether `level` is the open 7 Start menu (the root).
+fn seven_root(level: usize) -> bool {
+    level == 0 && with_app(|app| app.menus.first().is_some_and(|p| matches!(p.kind, Kind::SevenStart(..)))).unwrap_or(false)
+}
+
+/// The text the 7 Start menu at `level` searches for (`None`: it is not searching).
+fn seven_search_text(level: usize) -> Option<String> {
+    with_app(|app| app.menus.get(level)?.menu.seven_search.as_ref().map(|s| s.text.clone())).flatten()
+}
+
+/// A character typed while the 7 Start menu is open goes into its search box (Windows 7: whatever
+/// has the keys in the menu). False when no 7 Start menu has the keys.
+fn seven_search_char(ch: char) -> bool {
+    let Some(level) = deepest().filter(|&l| seven_root(l)) else {
+        return false;
+    };
+    let mut text = seven_search_text(level).unwrap_or_default();
+    text.push(ch);
+    seven_search_set(level, text);
+    true
+}
+
+/// The search's text becomes `text`. The first character makes the menu search (the whole menu
+/// cross-fades, as Windows 7's does; the right column and the user tile go); empty, the menu is
+/// itself again (fading back). Programs and Control Panel are found at once, files a moment later.
+fn seven_search_set(level: usize, text: String) {
+    let searching = seven_search_text(level).is_some();
+    if text.is_empty() {
+        crate::start_search::cancel();
+        if searching {
+            start_fade(level);
+            seven_change(level, |menu| bevel_core::seven_start::set_search(menu, None));
+            with_app(|app| {
+                let scale = app.menus.get(level).map(|p| finals_scale(app, p.style))?;
+                let Popup { kind, menu, layout, finals, .. } = app.menus.get_mut(level)?;
+                *finals = start_finals(kind, menu, layout, scale);
+                Some(())
+            });
+            if let Some(hwnd) = with_app(|app| app.menus.get(level).map(|p| p.hwnd)).flatten() {
+                repaint(hwnd);
+            }
+        }
+        return;
+    }
+    if !searching {
+        close_from(level + 1);
+        start_fade(level);
+        with_app(|app| app.menus.get_mut(level).map(|p| p.finals.clear()));
+    }
+    let Some((tree, often, era, side, hwnd)) = with_app(|app| {
+        let popup = app.menus.get(level)?;
+        let Kind::SevenStart(often) = &popup.kind else {
+            return None;
+        };
+        let q = popup.menu.seven.map_or(4, |s| s.quarters);
+        Some((app.start_programs.clone(), often.clone(), app.era, 4 * q, popup.hwnd))
+    })
+    .flatten() else {
+        return;
+    };
+    let programs = bevel_core::find::listed(bevel_core::find::programs(&tree), false);
+    let mut wanted = Vec::new();
+    let mut picture = |file: &str| {
+        wanted.push((file.to_string(), side));
+        crate::seven_store::picture_at(file, side).or_else(|| start_menu::file_icon(era, file))
+    };
+    let found = crate::start_search::programs(&programs, &text, &often, &mut picture);
+    crate::seven_store::want_sized(crate::seven_store::Asker::MenuSized, &wanted);
+    let panel = crate::start_search::control_panel(&text, start_menu::file_icon(era, &bevel_winkit::shell::system_program("control.exe")));
+    seven_change(level, |menu| {
+        use bevel_core::seven::search::Kind as K;
+        let mut search = menu.seven_search.as_deref().cloned().unwrap_or_default();
+        search.text = text.clone();
+        // (the files found for the text before go: theirs come a moment later)
+        search.groups.clear();
+        search.put(&[K::Programs, K::ControlPanel], vec![found, panel]);
+        bevel_core::seven_start::set_search(menu, Some(search));
+    });
+    crate::start_search::files(hwnd, &text);
+}
+
+/// Windows Search's files came for search `asked`: their groups join the results, if the menu at
+/// `hwnd` still searches for the same text.
+fn seven_search_files(hwnd: HWND, asked: u64) {
+    let Some((text, found)) = crate::start_search::take(asked) else {
+        return;
+    };
+    let Some((level, era)) = with_app(|app| Some((app.menus.iter().position(|p| p.hwnd == hwnd)?, app.era))).flatten() else {
+        return;
+    };
+    if seven_search_text(level).as_deref() != Some(text.as_str()) {
+        return;
+    }
+    let groups = crate::start_search::file_groups(&found, &mut |path| start_menu::file_icon(era, path));
+    seven_change(level, |menu| {
+        use bevel_core::seven::search::Kind as K;
+        let Some(mut search) = menu.seven_search.as_deref().cloned() else {
+            return;
+        };
+        search.put(&[K::Documents, K::Music, K::Pictures, K::Videos, K::Files], groups);
+        bevel_core::seven_start::set_search(menu, Some(search));
+    });
+}
+
+/// The keys while the 7 Start menu searches (Windows 7 on the VM): Backspace takes a character
+/// back (the last one: the menu is itself again), Esc clears the text (a second Esc closes the
+/// menu, as ever), Up and Down go through the headers, results and "See more results" and back to
+/// the box, Enter opens the one chosen (else the first result), Left and Right stay in the box.
+/// True if the key was the search's.
+fn seven_search_key(level: usize, vk: u16) -> bool {
+    use bevel_core::seven::search;
+    if !seven_root(level) {
+        return false;
+    }
+    let Some(text) = seven_search_text(level) else {
+        return vk == VK_BACK;
+    };
+    match vk {
+        VK_BACK => {
+            let mut text = text;
+            text.pop();
+            seven_search_set(level, text);
+        }
+        VK_ESCAPE => seven_search_set(level, String::new()),
+        VK_UP | VK_DOWN => {
+            show_keys();
+            seven_change(level, |menu| {
+                if let Some(l) = bevel_core::seven_start::search_layout(menu) {
+                    menu.hover = search::step(&l, menu.hover, vk == VK_DOWN);
+                }
+                if let Some(s) = menu.seven_search.as_mut() {
+                    s.pointer = false;
+                }
+            });
+        }
+        VK_RETURN => {
+            let at = with_app(|app| {
+                let menu = &app.menus.get(level)?.menu;
+                let l = bevel_core::seven_start::search_layout(menu)?;
+                menu.hover.or_else(|| search::first(&l)).or(l.spots.len().checked_sub(1))
+            })
+            .flatten();
+            if let Some(i) = at {
+                seven_search_choose(level, i);
+            }
+        }
+        VK_LEFT | VK_RIGHT => {}
+        _ => return false,
+    }
+    true
+}
+
+/// The pointer chose a part of the results: it shows lit as under the pointer (603), not as
+/// chosen by the keys (601).
+fn seven_search_pointer(level: usize) {
+    with_app(|app| {
+        if let Some(s) = app.menus.get_mut(level).and_then(|p| p.menu.seven_search.as_mut()) {
+            s.pointer = true;
+        }
+    });
+}
+
+/// A click on the search box's clear button (the X): the text goes. True if it was there.
+fn seven_search_clear(hwnd: HWND, x: i32, y: i32) -> bool {
+    let at = with_app(|app| {
+        let level = app.menus.iter().position(|p| p.hwnd == hwnd)?;
+        let popup = &app.menus[level];
+        let (s, l) = (popup_scale(app, popup.style), &popup.layout);
+        let search = bevel_core::seven_start::search_layout(&popup.menu)?;
+        search.clear.contains(s.old_in(x, l.width), s.old_in(y, l.height)).then_some(level)
+    })
+    .flatten();
+    if let Some(level) = at {
+        seven_search_set(level, String::new());
+    }
+    at.is_some()
+}
+
+/// The search's spot `i` chosen: a result opens (a program counted among those started most
+/// often), a header opens Explorer's search window for its group, "See more results" Explorer's
+/// search window over the indexed locations; the menu goes.
+fn seven_search_choose(level: usize, i: usize) {
+    use bevel_core::seven::search::{Kind as K, Spot};
+    let Some((spot, search)) = with_app(|app| {
+        let menu = &app.menus.get(level)?.menu;
+        let l = bevel_core::seven_start::search_layout(menu)?;
+        Some((l.spots.get(i)?.0, menu.seven_search.as_deref().cloned()?))
+    })
+    .flatten() else {
+        return;
+    };
+    crate::start_search::cancel();
+    let target = match spot {
+        Spot::More => crate::start_search::search_window(&search.text, None),
+        Spot::Header(g) => crate::start_search::search_window(&search.text, Some(search.groups[g].kind)),
+        Spot::Row(g, j) => {
+            let (kind, hit) = (search.groups[g].kind, &search.groups[g].hits[j]);
+            match kind {
+                K::Programs => {
+                    crate::often::count(&hit.name, &hit.target);
+                    hit.target.clone()
+                }
+                K::ControlPanel if hit.target.starts_with("Microsoft.") => {
+                    let menus = vanish();
+                    window_list::launch_with(&bevel_winkit::shell::system_program("control.exe"), &format!("/name {}", hit.target));
+                    destroy(menus);
+                    return;
+                }
+                _ => hit.target.clone(),
+            }
+        }
+    };
+    let menus = vanish();
+    if !crate::desktop::start_shortcut(&target) {
+        window_list::launch(&target);
+    }
+    destroy(menus);
+}
+
 /// Keys always act on the deepest open menu: Up/Down move (wrapping), Right/Enter open a
 /// submenu, Left/Esc go back one level (Esc on the root closes), Enter chooses.
 fn key(vk: u16) {
     let Some(level) = deepest() else {
         return;
     };
+    if seven_search_key(level, vk) {
+        return;
+    }
     if matches!(vk, VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT | VK_RETURN) {
         show_keys();
     }
@@ -2326,33 +2625,67 @@ fn repaint(hwnd: HWND) {
 /// shows what is behind the menu, with its soft edge, at every size and in both of XP's ways. Its
 /// window stays where it is (`Popup::rect`), so what it opens still stands against it.
 fn present(hwnd: HWND) {
-    let picture = with_app(|app| {
-        let i = app.menus.iter().position(|p| p.hwnd == hwnd)?;
-        app.menus[i].pending = false;
-        let black = render(app, &app.menus[i], 0xFF00_0000);
-        // (under Aero what the glass shows through changes with the part under the pointer)
-        if app.menus[i].coverage.is_empty() || app.menus[i].aero.is_some() {
-            let white = render(app, &app.menus[i], 0xFFFF_FFFF);
-            app.menus[i].coverage = bevel_core::fb::coverage(&black, &white);
-        }
-        let popup = &app.menus[i];
-        // (the picture at the window's own size: `layered::present` takes nothing else)
-        if (black.width, black.height) == (popup.rect.w, popup.rect.h) {
-            if let Some((glass, m)) = &popup.aero {
-                let (at, screen) = ((popup.rect.x - m.x, popup.rect.y - m.y), (m.w, m.h));
-                let (picture, coverage) = bevel_core::seven_start::on_glass(&popup.menu, &black, &popup.coverage, glass, at, screen);
-                return Some((popup.rect, picture, coverage));
-            }
-            return Some((popup.rect, black, popup.coverage.clone()));
-        }
-        let mut exact = Framebuffer::new(popup.rect.w, popup.rect.h, 0xFF00_0000);
-        exact.blit(&black, 0, 0);
-        Some((popup.rect, exact, Vec::new()))
-    })
-    .flatten();
+    let picture = with_app(|app| shown_picture(app, hwnd)).flatten();
     if let Some((rect, picture, coverage)) = picture {
         crate::layered::present(hwnd, rect, &picture, &coverage);
     }
+}
+
+/// The picture a layered menu shows now (`present`), mid-way through its cross-fade if one runs.
+fn shown_picture(app: &mut crate::bar::App, hwnd: HWND) -> Option<(Rect, Framebuffer, Vec<u8>)> {
+    let (rect, mut picture, mut coverage) = new_picture(app, hwnd)?;
+    let popup = app.menus.iter_mut().find(|p| p.hwnd == hwnd)?;
+    if let Some((old, old_cov, since)) = &popup.fade {
+        let ms = since.elapsed().as_millis().min(u32::MAX as u128) as u32;
+        if ms < bevel_core::seven_start::SWITCH_FADE_MS {
+            bevel_core::seven_start::cross_fade(old, old_cov, &mut picture, &mut coverage, bevel_core::seven_start::switch_fade(ms));
+        } else {
+            popup.fade = None;
+            // SAFETY: our own window's timer.
+            unsafe { KillTimer(hwnd, FADE_TIMER) };
+        }
+    }
+    Some((rect, picture, coverage))
+}
+
+/// The cross-fade of 7's Start menu at `level` starts from what it shows now (before a switch).
+fn start_fade(level: usize) {
+    let hwnd = with_app(|app| {
+        let hwnd = app.menus.get(level).filter(|p| p.layered)?.hwnd;
+        let (_, old, cov) = shown_picture(app, hwnd)?;
+        app.menus[level].fade = Some((old, cov, std::time::Instant::now()));
+        Some(hwnd)
+    })
+    .flatten();
+    if let Some(hwnd) = hwnd {
+        // SAFETY: a timer on our own window.
+        unsafe { SetTimer(hwnd, FADE_TIMER, 15, None) };
+    }
+}
+
+/// A layered menu's picture as it stands, with no fade.
+fn new_picture(app: &mut crate::bar::App, hwnd: HWND) -> Option<(Rect, Framebuffer, Vec<u8>)> {
+    let i = app.menus.iter().position(|p| p.hwnd == hwnd)?;
+    app.menus[i].pending = false;
+    let black = render(app, &app.menus[i], 0xFF00_0000);
+    // (under Aero what the glass shows through changes with the part under the pointer)
+    if app.menus[i].coverage.is_empty() || app.menus[i].aero.is_some() {
+        let white = render(app, &app.menus[i], 0xFFFF_FFFF);
+        app.menus[i].coverage = bevel_core::fb::coverage(&black, &white);
+    }
+    let popup = &app.menus[i];
+    // (the picture at the window's own size: `layered::present` takes nothing else)
+    if (black.width, black.height) == (popup.rect.w, popup.rect.h) {
+        if let Some((glass, m)) = &popup.aero {
+            let (at, screen) = ((popup.rect.x - m.x, popup.rect.y - m.y), (m.w, m.h));
+            let (picture, coverage) = bevel_core::seven_start::on_glass(&popup.menu, &black, &popup.coverage, glass, at, screen);
+            return Some((popup.rect, picture, coverage));
+        }
+        return Some((popup.rect, black, popup.coverage.clone()));
+    }
+    let mut exact = Framebuffer::new(popup.rect.w, popup.rect.h, 0xFF00_0000);
+    exact.blit(&black, 0, 0);
+    Some((popup.rect, exact, Vec::new()))
 }
 
 pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -2365,6 +2698,18 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         WM_MENU_PRESENT => {
             present(hwnd);
             return 0;
+        }
+        // The user picture: the pointing hand (Windows 7; the owner, 2026-12-10).
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_SETCURSOR if (lparam as u32 & 0xffff) == windows_sys::Win32::UI::WindowsAndMessaging::HTCLIENT => {
+            let mut at = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+            // SAFETY: our own window; a valid point to fill.
+            let on = unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut at) != 0
+                    && windows_sys::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut at) != 0
+            } && on_account_picture(hwnd, at.x, at.y).is_some();
+            if on && bevel_winkit::pointer::show(bevel_core::kit::Pointer::Hand) {
+                return 1;
+            }
         }
         // Clicking a submenu must not take the focus from the root menu.
         WM_MOUSEACTIVATE if level_of(hwnd).is_some_and(|l| l > 0) => return MA_NOACTIVATE as LRESULT,
@@ -2408,6 +2753,10 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             hover_settled(hwnd);
             return 0;
         }
+        WM_TIMER if wparam == FADE_TIMER => {
+            repaint(hwnd);
+            return 0;
+        }
         WM_TIMER if wparam == SCROLL_TIMER => {
             scroll_step(hwnd);
             return 0;
@@ -2417,9 +2766,29 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             if seven_release(hwnd) || seven_scroll_bar(hwnd).is_some_and(|(_, s)| s.bar.contains(x, y)) {
                 return 0;
             }
+            // The user picture (no look under the pointer, no tip: Windows 7 on the VM) opens User
+            // Accounts, the menu gone as for any entry; XP's opened the page for the picture,
+            // Windows 11's Your info.
+            if let Some(seven) = on_account_picture(hwnd, x, y) {
+                let menus = vanish();
+                if seven {
+                    window_list::launch_with(&bevel_winkit::shell::system_program("control.exe"), "/name Microsoft.UserAccounts");
+                } else {
+                    window_list::launch("ms-settings:yourinfo");
+                }
+                destroy(menus);
+                return 0;
+            }
+            if seven_search_clear(hwnd, x, y) {
+                return 0;
+            }
             if let (Some(level), Some(index)) = (level_of(hwnd), entry_at(hwnd, x, y)) {
                 choose(level, index);
             }
+            return 0;
+        }
+        crate::start_search::WM_SEARCH_FILES => {
+            seven_search_files(hwnd, wparam as u64);
             return 0;
         }
         WM_KEYDOWN => {
@@ -2427,7 +2796,9 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             return 0;
         }
         WM_CHAR => {
-            if let Some(ch) = char::from_u32(wparam as u32).filter(|c| !c.is_control()) {
+            if let Some(ch) = char::from_u32(wparam as u32).filter(|c| !c.is_control())
+                && !seven_search_char(ch)
+            {
                 access_key(ch);
             }
             return 0;

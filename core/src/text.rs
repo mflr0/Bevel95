@@ -117,6 +117,35 @@ pub fn segoe_bold(px: i32) -> &'static Font {
     })
 }
 
+/// Windows 7's caption letters: Segoe UI 9 pt with ClearType as the Windows 7 VM's GDI draws it
+/// (black on white; 2026-12-10), the caption title's advances measured on the VM's sheet.
+pub fn segoe_caption() -> &'static Font {
+    static READ: std::sync::OnceLock<Font> = std::sync::OnceLock::new();
+    READ.get_or_init(|| {
+        const BYTES: crate::art::Pic = crate::art::pic("letters/segoe-ui-12px-gdi-cleartype", crate::art::ANY);
+        match Font::from_stored_smooth(&BYTES, "Segoe UI") {
+            Ok(font) => font,
+            Err(e) => panic!("Bevel95's built-in letters cannot be read (a mistake in the program): {e}"),
+        }
+    })
+}
+
+/// Windows 7's dialog letters: Tahoma 8 pt (11 px) with ClearType, as the Windows 7 VM's GDI draws
+/// MS Shell Dlg 2 (black on white; 2026-12-10), regular or bold; their advances are
+/// the aliased Tahoma 11's, so a layout made with one holds with the other.
+pub fn tahoma_cleartype(bold: bool) -> &'static Font {
+    static READ: [std::sync::OnceLock<Font>; 2] = [const { std::sync::OnceLock::new() }; 2];
+    READ[usize::from(bold)].get_or_init(|| {
+        const REGULAR: crate::art::Pic = crate::art::pic("letters/tahoma-11px-cleartype", crate::art::ANY);
+        const BOLD: crate::art::Pic = crate::art::pic("letters/tahoma-11px-bold-cleartype", crate::art::ANY);
+        let (bytes, name) = if bold { (BOLD, "Tahoma Bold") } else { (REGULAR, "Tahoma") };
+        match Font::from_stored_smooth(&bytes, name) {
+            Ok(font) => Font { dialog: true, ..font },
+            Err(e) => panic!("Bevel95's built-in letters cannot be read (a mistake in the program): {e}"),
+        }
+    })
+}
+
 /// Windows XP's caption letters (Luna's title bars, XP folder windows): Trebuchet MS bold 10 pt (13 px)
 /// with XP's "Standard" smoothing, as GDI draws them from the owner's XP's own trebucbd.ttf
 /// (bevel-winkit's `font::gdi::tests::regenerate_xp_caption_letters`), read once and kept.
@@ -198,6 +227,11 @@ pub struct Font {
     /// glyph, in `glyphs`' order, its ink box's share of ink, 0..=255, per pixel row by row
     /// (`ink_w` × height); empty for every other font.
     gray: Vec<Vec<u8>>,
+    /// Windows 7's dialog letters as its DrawText lays them (measured on the VM's Taskbar and Start
+    /// Menu Properties): nothing left of where the text starts (clipped to the text's rectangle,
+    /// so the first letter's ClearType edge left of it is not drawn), and where two letters' boxes
+    /// meet their levels add up (to 6) rather than the larger one being kept.
+    dialog: bool,
 }
 
 /// The regular and bold faces of one era's UI font.
@@ -349,7 +383,7 @@ impl Font {
         if glyphs.binary_search_by_key(&FALLBACK, |g| g.ch).is_err() {
             return Err(format!("{name}: needs a '{FALLBACK}' glyph"));
         }
-        Ok(Font { name, bold, height, ascent, overhang: 0, glyphs, levels: Vec::new(), gray: Vec::new() })
+        Ok(Font { name, bold, height, ascent, overhang: 0, glyphs, levels: Vec::new(), gray: Vec::new(), dialog: false })
     }
 
     /// Smoothed letters (`gray`): `glyphs` with, per glyph, its ink box's share of ink (0..=255),
@@ -676,7 +710,7 @@ impl Font {
             return self.draw_gray(fb, x, y, text, color);
         }
         if self.is_smooth() {
-            return self.draw_smooth(fb, x, y, text, color);
+            return self.draw_smooth(fb, x, y, text, color, x);
         }
         let mut pen = x;
         for ch in text.chars() {
@@ -696,7 +730,17 @@ impl Font {
     /// `draw` for ClearType letters: the whole line's coverage first (where two letters' boxes
     /// meet, each channel keeps the larger level), then laid over what `fb` holds, channel by
     /// channel (`cleartype::blend`).
-    fn draw_smooth(&self, fb: &mut Framebuffer, x: i32, y: i32, text: &str, color: u32) -> i32 {
+    /// Windows 7's dialog letters clipped at `clip` rather than where the text starts (a list box's
+    /// row: the first letter's ClearType edge left of the pen shows inside the row). Other fonts
+    /// draw as `draw` does.
+    pub fn draw_clipped(&self, fb: &mut Framebuffer, clip: i32, x: i32, y: i32, text: &str, color: u32) -> i32 {
+        if !self.gray.is_empty() || !self.is_smooth() {
+            return self.draw(fb, x, y, text, color);
+        }
+        self.draw_smooth(fb, x, y, text, color, clip)
+    }
+
+    fn draw_smooth(&self, fb: &mut Framebuffer, x: i32, y: i32, text: &str, color: u32, clip: i32) -> i32 {
         let mut pen = x;
         let mut cover: std::collections::BTreeMap<(i32, i32), [u8; 3]> = std::collections::BTreeMap::new();
         for ch in text.chars() {
@@ -709,7 +753,7 @@ impl Font {
                     if k != [0, 0, 0] {
                         let e = cover.entry((pen + g.ink_x + col, y + row)).or_default();
                         for c in 0..3 {
-                            e[c] = e[c].max(k[c]);
+                            e[c] = if self.dialog { (e[c] + k[c]).min(6) } else { e[c].max(k[c]) };
                         }
                     }
                 }
@@ -717,7 +761,7 @@ impl Font {
             pen += g.advance;
         }
         for ((px, py), k) in cover {
-            if px >= 0 && py >= 0 && px < fb.width && py < fb.height {
+            if px >= if self.dialog { clip.max(0) } else { 0 } && py >= 0 && px < fb.width && py < fb.height {
                 let back = fb.get(px, py);
                 fb.set(px, py, crate::cleartype::blend(back, color, k));
             }

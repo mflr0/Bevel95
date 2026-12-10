@@ -5,12 +5,21 @@
 //! behavior for Wi-Fi access and location"; `status::read_signal` avoids them for that reason):
 //! these are asked only when the owner opens the flyout or presses its refresh button, and an
 //! answer of "access denied" (location turned off for desktop apps) gives an empty list, logged.
+//!
+//! A network without a profile gets one made here (`profile_xml`, from what the adapter heard of
+//! its security, as Windows 7's "Connect to a Network" made one: named after the network, for all
+//! users, "Connect automatically" as its connection mode), removed again when the connection fails.
+//! The key goes only into that XML, handed to Windows (which encrypts it in the profile); it is
+//! never logged nor kept.
 
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::NetworkManagement::WiFi::{
-    DOT11_SSID, WLAN_AVAILABLE_NETWORK, WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE, WLAN_AVAILABLE_NETWORK_LIST,
+    DOT11_SSID, WLAN_AVAILABLE_NETWORK, WLAN_CONNECTION_ATTRIBUTES, WLAN_RADIO_STATE, WlanDeleteProfile, WlanQueryInterface, WlanSetProfile,
+    dot11_radio_state_off, wlan_interface_state_authenticating, wlan_interface_state_associating, wlan_interface_state_connected,
+    wlan_interface_state_disconnected, wlan_interface_state_discovering, wlan_intf_opcode_current_connection,
+    wlan_intf_opcode_interface_state, wlan_intf_opcode_radio_state, WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE, WLAN_AVAILABLE_NETWORK_LIST,
     WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO, WLAN_INTERFACE_INFO_LIST, WlanCloseHandle, WlanConnect, WlanDisconnect,
     WlanEnumInterfaces, WlanFreeMemory, WlanGetAvailableNetworkList, WlanOpenHandle, WlanScan, dot11_BSS_type_any,
     wlan_connection_mode_profile, wlan_interface_state_not_ready,
@@ -32,6 +41,52 @@ pub struct Available {
     pub profile: String,
     /// The adapter that sees it.
     pub interface: GUID,
+    /// Its name's bytes as heard (the profile's hex), and its security as the adapter heard it
+    /// (DOT11_AUTH_ALGORITHM, DOT11_CIPHER_ALGORITHM).
+    pub raw: Vec<u8>,
+    pub auth: i32,
+    pub cipher: i32,
+}
+
+/// The profile's security for a network heard with `auth` and `cipher`: its authentication, its
+/// encryption, and the key's type (`None`: no key asked). `None`: one this profile cannot make
+/// (802.1X networks: Windows' own list asks for them).
+pub fn security(auth: i32, cipher: i32) -> Option<(&'static str, &'static str, Option<&'static str>)> {
+    let wep = matches!(cipher, 1 | 5 | 0x100);
+    let aes = if cipher == 2 { "TKIP" } else { "AES" };
+    Some(match auth {
+        1 if wep => ("open", "WEP", Some("networkKey")),
+        1 => ("open", "none", None),
+        2 => ("shared", "WEP", Some("networkKey")),
+        4 => ("WPAPSK", aes, Some("passPhrase")),
+        7 => ("WPA2PSK", aes, Some("passPhrase")),
+        9 => ("WPA3SAE", "AES", Some("passPhrase")),
+        10 => ("OWE", "AES", None),
+        _ => return None,
+    })
+}
+
+/// `text` safe inside an XML element.
+fn xml_escaped(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
+}
+
+/// The WLAN profile (WLANProfile v1) for network `n` with `key`, connecting by itself when in
+/// range with `auto`; `None` for a security it cannot make (`security`).
+pub fn profile_xml(n: &Available, key: &str, auto: bool) -> Option<String> {
+    let (auth, cipher, key_type) = security(n.auth, n.cipher)?;
+    let name = xml_escaped(&n.ssid);
+    let hex: String = n.raw.iter().map(|b| format!("{b:02X}")).collect();
+    let shared = key_type.map_or(String::new(), |t| {
+        format!("<sharedKey><keyType>{t}</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>", xml_escaped(key))
+    });
+    let mode = if auto { "auto" } else { "manual" };
+    Some(format!(
+        "<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{name}</name>\
+         <SSIDConfig><SSID><hex>{hex}</hex><name>{name}</name></SSID></SSIDConfig><connectionType>ESS</connectionType>\
+         <connectionMode>{mode}</connectionMode><MSM><security><authEncryption><authentication>{auth}</authentication>\
+         <encryption>{cipher}</encryption><useOneX>false</useOneX></authEncryption>{shared}</security></MSM></WLANProfile>"
+    ))
 }
 
 /// One entry per network name (the strongest kept, connected if any of them is, a profile if any
@@ -121,6 +176,9 @@ pub fn available() -> Vec<Available> {
                         has_profile: n.dwFlags & WLAN_AVAILABLE_NETWORK_HAS_PROFILE != 0,
                         profile: text(&n.strProfileName),
                         interface: i.InterfaceGuid,
+                        raw: n.dot11Ssid.ucSSID[..len].to_vec(),
+                        auth: n.dot11DefaultAuthAlgorithm,
+                        cipher: n.dot11DefaultCipherAlgorithm,
                     });
                 }
                 WlanFreeMemory(list.cast());
@@ -171,6 +229,91 @@ pub fn connect(n: &Available) -> bool {
     .unwrap_or(false)
 }
 
+/// Makes a profile for `n` (which has none) with `key` and connects with it, waiting for the
+/// answer (call it on a thread of its own): true once connected. On failure the profile made is
+/// removed again, as Windows 7 did.
+pub fn connect_new(n: &Available, key: &str, auto: bool) -> bool {
+    let Some(xml) = profile_xml(n, key, auto) else {
+        return false;
+    };
+    let xml: Vec<u16> = xml.encode_utf16().chain(Some(0)).collect();
+    let name: Vec<u16> = n.ssid.encode_utf16().chain(Some(0)).collect();
+    let made = with_interfaces("profile", |handle, _| {
+        let mut reason = 0;
+        // SAFETY: a valid handle; the XML lives until the call returns. Flags 0: for all users.
+        let e = unsafe { WlanSetProfile(handle, &n.interface, 0, xml.as_ptr(), null(), 0, null(), &mut reason) };
+        if e != 0 {
+            log(&format!("wi-fi: WlanSetProfile error {e}, reason {reason}"));
+        }
+        e == 0
+    });
+    if made != Some(true) {
+        return false;
+    }
+    let with_profile = Available { has_profile: true, profile: n.ssid.clone(), ..n.clone() };
+    if connect(&with_profile) && wait_connected(&n.interface, &n.ssid) {
+        return true;
+    }
+    log("wi-fi: the connection failed; the profile made for it is removed");
+    with_interfaces("remove profile", |handle, _| {
+        // SAFETY: a valid handle; the name lives until the call returns.
+        unsafe { WlanDeleteProfile(handle, &n.interface, name.as_ptr(), null()) }
+    });
+    false
+}
+
+/// Waits (up to 30 s) for adapter `interface` to be connected with profile `profile`: false when it
+/// gives up (back to disconnected after trying) or the time runs out.
+fn wait_connected(interface: &GUID, profile: &str) -> bool {
+    let mut tried = false;
+    for _ in 0..60 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let state = query::<i32>(interface, wlan_intf_opcode_interface_state).unwrap_or(wlan_interface_state_disconnected);
+        if state == wlan_interface_state_connected {
+            let now = query::<WLAN_CONNECTION_ATTRIBUTES>(interface, wlan_intf_opcode_current_connection);
+            if now.is_some_and(|c| text(&c.strProfileName) == profile) {
+                return true;
+            }
+        }
+        tried |= [wlan_interface_state_associating, wlan_interface_state_discovering, wlan_interface_state_authenticating].contains(&state);
+        if tried && state == wlan_interface_state_disconnected {
+            return false;
+        }
+    }
+    false
+}
+
+/// What WlanQueryInterface answers for `opcode` on `interface`, copied out.
+fn query<T: Copy>(interface: &GUID, opcode: i32) -> Option<T> {
+    with_interfaces("query", |handle, _| {
+        let (mut size, mut data, mut kind) = (0u32, null_mut(), 0);
+        // SAFETY: a valid handle; the answer is read only when it is at least a T, then freed.
+        unsafe {
+            if WlanQueryInterface(handle, interface, opcode, null(), &mut size, &mut data, &mut kind) != 0 || data.is_null() {
+                return None;
+            }
+            let value = (size as usize >= size_of::<T>()).then(|| std::ptr::read_unaligned(data.cast::<T>()));
+            WlanFreeMemory(data);
+            value
+        }
+    })
+    .flatten()
+}
+
+/// Every Wi-Fi adapter's radio is off (turned off in Windows' settings or by a switch); false
+/// without a Wi-Fi adapter.
+pub fn radio_off() -> bool {
+    let ids = with_interfaces("radio", |_, infos| infos.iter().map(|i| i.InterfaceGuid).collect::<Vec<_>>()).unwrap_or_default();
+    !ids.is_empty()
+        && ids.iter().all(|id| {
+            query::<WLAN_RADIO_STATE>(id, wlan_intf_opcode_radio_state).is_some_and(|r| {
+                r.PhyRadioState[..(r.dwNumberOfPhys as usize).min(64)]
+                    .iter()
+                    .all(|p| p.dot11SoftwareRadioState == dot11_radio_state_off || p.dot11HardwareRadioState == dot11_radio_state_off)
+            })
+        })
+}
+
 /// Disconnects the adapter `interface`.
 pub fn disconnect(interface: &GUID) -> bool {
     with_interfaces("disconnect", |handle, _| {
@@ -182,6 +325,148 @@ pub fn disconnect(interface: &GUID) -> bool {
         e == 0
     })
     .unwrap_or(false)
+}
+
+/// Windows' radios (Windows.Devices.Radios, the Radio Management API) through their COM ABI, which
+/// windows-sys leaves out: the way a desktop program turns the Wi-Fi radio on without being an
+/// administrator (WlanSetInterface's radio state asks for one). Blocking: call on a thread of its own.
+pub mod radio {
+    use std::ffi::c_void;
+    use windows_sys::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+    use windows_sys::core::{GUID, HRESULT};
+
+    type Raw = *mut c_void;
+
+    #[link(name = "combase", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn RoGetActivationFactory(class: Raw, iid: *const GUID, factory: *mut Raw) -> HRESULT;
+        fn WindowsCreateString(text: *const u16, len: u32, out: *mut Raw) -> HRESULT;
+        fn WindowsDeleteString(text: Raw) -> HRESULT;
+    }
+
+    // The interfaces' ids and methods' places, from the windows crate's bindings (0.62).
+    const RADIO_STATICS: GUID = GUID::from_u128(0x5fb6a12e_67cb_46ae_aae9_65919f86eff4);
+    const ASYNC_INFO: GUID = GUID::from_u128(0x00000036_0000_0000_c000_000000000046);
+    const WIFI: i32 = 1;
+    const ON: i32 = 1;
+    const ALLOWED: i32 = 1;
+
+    /// Method `i` of `this`'s table.
+    unsafe fn method<F: Copy>(this: Raw, i: usize) -> F {
+        // SAFETY: the caller names a method of the right signature at its place in the table.
+        unsafe { std::mem::transmute_copy(&*(*(this as *const *const usize)).add(i)) }
+    }
+
+    unsafe fn release(this: Raw) {
+        // SAFETY: IUnknown::Release of a pointer we own.
+        unsafe { method::<unsafe extern "system" fn(Raw) -> u32>(this, 2)(this) };
+    }
+
+    /// The result of the asynchronous operation `op` (released), waited for up to 10 s.
+    unsafe fn wait<T: Default>(op: Raw) -> Option<T> {
+        // SAFETY: `op` is an IAsyncOperation<T>: QueryInterface (0), IAsyncInfo::Status (7),
+        // IAsyncOperation::GetResults (8).
+        unsafe {
+            let mut info: Raw = std::ptr::null_mut();
+            if method::<unsafe extern "system" fn(Raw, *const GUID, *mut Raw) -> HRESULT>(op, 0)(op, &ASYNC_INFO, &mut info) != 0 {
+                release(op);
+                return None;
+            }
+            let mut status = 0;
+            for _ in 0..500 {
+                method::<unsafe extern "system" fn(Raw, *mut i32) -> HRESULT>(info, 7)(info, &mut status);
+                if status != 0 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let mut out = T::default();
+            let got = status == 1 && method::<unsafe extern "system" fn(Raw, *mut T) -> HRESULT>(op, 8)(op, &mut out) == 0;
+            release(info);
+            release(op);
+            got.then_some(out)
+        }
+    }
+
+    /// The Wi-Fi radios (each `f(radio)`, an IRadio), once access to them is allowed: `Err` says why not.
+    fn each_wifi_radio(mut f: impl FnMut(Raw)) -> Result<(), String> {
+        // SAFETY: COM on this thread; the factory, the operations, the list and the radios are
+        // used through their tables as the bindings give them, and released.
+        unsafe {
+            CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32);
+            let class: Vec<u16> = "Windows.Devices.Radios.Radio".encode_utf16().collect();
+            let mut name: Raw = std::ptr::null_mut();
+            WindowsCreateString(class.as_ptr(), class.len() as u32, &mut name);
+            let mut statics: Raw = std::ptr::null_mut();
+            let e = RoGetActivationFactory(name, &RADIO_STATICS, &mut statics);
+            WindowsDeleteString(name);
+            if e != 0 {
+                return Err(format!("RoGetActivationFactory {e:#x}"));
+            }
+            let call = |i: usize| {
+                let mut op: Raw = std::ptr::null_mut();
+                method::<unsafe extern "system" fn(Raw, *mut Raw) -> HRESULT>(statics, i)(statics, &mut op);
+                op
+            };
+            // RequestAccessAsync (9), then GetRadiosAsync (6).
+            let access = wait::<i32>(call(9));
+            let list = if access == Some(ALLOWED) { wait::<usize>(call(6)).map(|p| p as Raw) } else { None };
+            release(statics);
+            let Some(list) = list.filter(|l| !l.is_null()) else {
+                return Err(format!("radio access {access:?}"));
+            };
+            // IVectorView<Radio>: GetAt (6), Size (7); IRadio::Kind (11).
+            let mut n = 0u32;
+            method::<unsafe extern "system" fn(Raw, *mut u32) -> HRESULT>(list, 7)(list, &mut n);
+            for k in 0..n {
+                let mut radio: Raw = std::ptr::null_mut();
+                method::<unsafe extern "system" fn(Raw, u32, *mut Raw) -> HRESULT>(list, 6)(list, k, &mut radio);
+                if radio.is_null() {
+                    continue;
+                }
+                let mut kind = 0;
+                method::<unsafe extern "system" fn(Raw, *mut i32) -> HRESULT>(radio, 11)(radio, &mut kind);
+                if kind == WIFI {
+                    f(radio);
+                }
+                release(radio);
+            }
+            release(list);
+            Ok(())
+        }
+    }
+
+    /// Turns every Wi-Fi radio on (IRadio::SetStateAsync, 6): true when one was.
+    pub fn turn_wifi_on() -> bool {
+        let mut on = false;
+        let done = each_wifi_radio(|radio| {
+            let mut op: Raw = std::ptr::null_mut();
+            // SAFETY: IRadio::SetStateAsync(RadioState, out IAsyncOperation<RadioAccessStatus>).
+            let status = unsafe {
+                method::<unsafe extern "system" fn(Raw, i32, *mut Raw) -> HRESULT>(radio, 6)(radio, ON, &mut op);
+                if op.is_null() { None } else { wait::<i32>(op) }
+            };
+            crate::log::log(&format!("wi-fi: turning the radio on: {status:?}"));
+            on |= status == Some(ALLOWED);
+        });
+        if let Err(e) = done {
+            crate::log::log(&format!("wi-fi: the radios could not be reached: {e}"));
+        }
+        on
+    }
+
+    /// The Wi-Fi radios' states (IRadio::State, 9: 1 on, 2 off), read only.
+    #[cfg(test)]
+    pub fn wifi_states() -> Result<Vec<i32>, String> {
+        let mut states = Vec::new();
+        each_wifi_radio(|radio| {
+            let mut state = 0;
+            // SAFETY: IRadio::State(out RadioState).
+            unsafe { method::<unsafe extern "system" fn(Raw, *mut i32) -> HRESULT>(radio, 9)(radio, &mut state) };
+            states.push(state);
+        })?;
+        Ok(states)
+    }
 }
 
 #[cfg(test)]
@@ -197,7 +482,35 @@ mod tests {
             has_profile: !profile.is_empty(),
             profile: profile.into(),
             interface: GUID::from_u128(0),
+            raw: ssid.as_bytes().to_vec(),
+            auth: 7,
+            cipher: 4,
         }
+    }
+
+    /// The profile: the name escaped, its bytes in hex, the security heard, the key escaped, the
+    /// mode from "Connect automatically"; no key for an open network, none made for 802.1X.
+    #[test]
+    fn the_profile_says_the_network_and_its_key() {
+        let mut n = net("Café <&> \"x\"", 50, false, "");
+        let xml = profile_xml(&n, "p&ss<'>", true).unwrap();
+        assert!(xml.contains("<name>Café &lt;&amp;&gt; &quot;x&quot;</name>"));
+        assert!(xml.contains("<hex>436166C3A9203C263E20227822</hex>"));
+        assert!(xml.contains("<authentication>WPA2PSK</authentication><encryption>AES</encryption>"));
+        assert!(xml.contains("<keyType>passPhrase</keyType><protected>false</protected><keyMaterial>p&amp;ss&lt;&apos;&gt;</keyMaterial>"));
+        assert!(xml.contains("<connectionMode>auto</connectionMode>"));
+        (n.auth, n.cipher) = (4, 2);
+        let xml = profile_xml(&n, "k", false).unwrap();
+        assert!(xml.contains("<authentication>WPAPSK</authentication><encryption>TKIP</encryption>") && xml.contains("<connectionMode>manual</connectionMode>"));
+        (n.auth, n.cipher) = (9, 4);
+        assert!(profile_xml(&n, "k", true).unwrap().contains("<authentication>WPA3SAE</authentication>"));
+        (n.auth, n.cipher) = (1, 5);
+        assert!(profile_xml(&n, "k", true).unwrap().contains("<encryption>WEP</encryption><useOneX>false</useOneX></authEncryption><sharedKey><keyType>networkKey"));
+        (n.auth, n.cipher) = (1, 0);
+        let open = profile_xml(&n, "", true).unwrap();
+        assert!(open.contains("<authentication>open</authentication><encryption>none</encryption>") && !open.contains("sharedKey"));
+        (n.auth, n.cipher) = (6, 4);
+        assert_eq!(profile_xml(&n, "k", true), None);
     }
 
     /// One entry a name (the strongest, keeping the connection and the profile), the connected
@@ -215,6 +528,13 @@ mod tests {
         let got: Vec<(&str, u8, bool, &str)> = list.iter().map(|n| (n.ssid.as_str(), n.signal, n.connected, n.profile.as_str())).collect();
         assert_eq!(got, [("C", 30, true, "C"), ("B", 90, false, "B"), ("A", 70, false, "A")]);
         assert!(list.iter().all(|n| n.has_profile));
+    }
+
+    /// The radios on this PC, read through the Radio Management API without changing them.
+    #[test]
+    #[ignore = "asks this PC's radios; run on request"]
+    fn this_pcs_radios() {
+        println!("wifi radios: {:?}, all off by WLAN: {}", radio::wifi_states(), radio_off());
     }
 
     /// The real list on this PC (prints counts and signals only).

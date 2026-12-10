@@ -282,9 +282,16 @@ pub const SLIDE_MS: u64 = 100;
 /// them, so a neighbour makes room once the dragged button covers more than half of it.
 /// Returns (place, left); nothing for an empty row or a place outside it.
 pub fn drag_step(row: &[(i32, i32)], at: usize, grab: i32, pointer: i32) -> Option<(usize, i32)> {
+    drag_step_to(row, at, grab, pointer, i32::MIN)
+}
+
+/// `drag_step` with the dragged button let go further right than the last place, its right edge
+/// up to `end` (Windows 7's bar: to the band's end, the empty part after the last slot; measured on
+/// Windows 7 at 150%, 2026-12-10). Dropped there, it belongs in the last place.
+pub fn drag_step_to(row: &[(i32, i32)], at: usize, grab: i32, pointer: i32, end: i32) -> Option<(usize, i32)> {
     let &(_, width) = row.get(at)?;
     let (first, last) = (row.first()?, row.last()?);
-    let left = (pointer - grab).min(last.0 + last.1 - width).max(first.0);
+    let left = (pointer - grab).min((last.0 + last.1).max(end) - width).max(first.0);
     let middle = left + width / 2;
     let place = (1..row.len()).take_while(|&i| middle >= (row[i - 1].0 + row[i - 1].1 + row[i].0) / 2).count();
     Some((place, left))
@@ -353,7 +360,8 @@ impl Motion {
     /// of its places `row`, `dragged` which of them is dragged and where it is drawn
     /// (`drag_step`). Returns each button's left, in the order of `keys`.
     pub fn frame(&mut self, keys: &[&str], row: &[(i32, i32)], dragged: Option<(usize, i32)>, now: u64) -> Vec<i32> {
-        let laid_out_anew = self.row != row;
+        // A row laid out anew (the bar resized) does not slide; one `seed`ed (no row yet) does.
+        let laid_out_anew = self.row != row && !self.row.is_empty();
         let before = if laid_out_anew { Vec::new() } else { std::mem::take(&mut self.drawn) };
         self.row = row.to_vec();
         self.drawn = keys
@@ -379,6 +387,14 @@ impl Motion {
             })
             .collect();
         self.drawn.iter().map(|d| d.left).collect()
+    }
+
+    /// Windows 7's slots as they were drawn (`keys` at the lefts of `row`) before one of them went
+    /// (a program unpinned): at the next frame those left slide from there to their new places, as
+    /// Windows 7's do (measured on the Reference VM at 100%, 2026-12-10).
+    pub fn seed(&mut self, keys: &[&str], row: &[(i32, i32)]) {
+        self.row.clear();
+        self.drawn = keys.iter().zip(row).map(|(&key, &(place, _))| Drawn { key: key.to_string(), place, left: place, dragged: false, slide: None }).collect();
     }
 
     /// A slide is still under way at `now` (so the next frame differs from the last).
@@ -475,6 +491,16 @@ mod tests {
         // No row, or a place outside it: nothing.
         assert_eq!(drag_step(&[], 0, 30, 10), None);
         assert_eq!(drag_step(&ROW, 3, 30, 10), None);
+    }
+
+    #[test]
+    fn windows_7s_dragged_slot_goes_on_to_the_bands_end() {
+        // Past the last place up to the end given (its right edge there), still in the last place.
+        assert_eq!(drag_step_to(&ROW, 0, 30, 900, 600), Some((2, 500)));
+        assert_eq!(drag_step_to(&ROW, 0, 30, 400, 600), Some((2, 370)));
+        // Never short of the last place, nor left of the first.
+        assert_eq!(drag_step_to(&ROW, 0, 30, 900, 0), drag_step(&ROW, 0, 30, 900));
+        assert_eq!(drag_step_to(&ROW, 2, 30, -500, 600), Some((0, 0)));
     }
 
     #[test]
@@ -768,6 +794,18 @@ mod tests {
         // Cleared, a new order shows at once (the platform clears it at rest).
         motion.clear();
         assert_eq!(motion.frame(&["b", "a"], &ROW[..2], None, 600), [0, 102]);
+    }
+
+    /// A slot gone (unpinned): the ones after it slide back from where they were drawn.
+    #[test]
+    fn after_a_slot_goes_the_others_slide() {
+        let mut motion = Motion { slide_ms: SEVEN_SLIDE_MS, ..Motion::default() };
+        motion.seed(&["a", "gone", "c"], &ROW);
+        assert_eq!(motion.frame(&["a", "c"], &ROW[..2], None, 0), [0, 204]);
+        assert!(motion.sliding(100));
+        let mid = motion.frame(&["a", "c"], &ROW[..2], None, 100)[1];
+        assert!(102 < mid && mid < 204, "{mid}");
+        assert_eq!(motion.frame(&["a", "c"], &ROW[..2], None, SEVEN_SLIDE_MS), [0, 102]);
     }
 
     #[test]

@@ -20,8 +20,7 @@
 //! "colour hot-track"), measured on the Reference VM at 100%.
 //!
 //! PROVISIONAL: the coloured light at scales other than 100% (the 100% light stretched), the
-//! flashing button's rate (the
-//! theme's orange picture is exact, Windows was never seen flashing), the orb's overhang above the
+//! flashing button's fades (`flash_look`: within about 5 levels mid-fade), the orb's overhang above the
 //! bar (Windows draws it 7 rows above the bar in a window of its own; Bevel95's bar paints only
 //! inside the bar), a bar with no notification icons (the arrow's place is a guess), the clock's
 //! letters (plain Tahoma 8 pt standing in for Windows 7's smoothed Segoe UI 9 pt), the clock's width
@@ -34,11 +33,15 @@
 pub mod flyout;
 pub mod glass;
 pub mod jump;
+pub mod key_dialog;
 pub mod menu;
 pub mod network;
 pub mod overflow;
+pub mod peek;
 pub mod popup;
 pub mod preview;
+pub mod search;
+pub mod tray_drag;
 pub mod volume;
 
 use crate::art::{Look, Pic as ArtPic};
@@ -338,10 +341,86 @@ pub struct Slot {
     pub windows: usize,
     pub hot: bool,
     pub pressed: bool,
-    /// The half of its flashing that shows the orange button (the theme's state 7).
-    pub flashing: bool,
+    /// Its flashing (FlashWindowEx), if it flashes.
+    pub flash: Option<Flash>,
     /// Windows 7's coloured light over a running program's button under the pointer.
     pub light: Option<Light>,
+    /// The program's progress on its button (ITaskbarList3).
+    pub progress: Option<Progress>,
+    /// A pinned program just started from its slot, before its window shows: how lit Windows 7's
+    /// launch feedback is, 0 to 255 (`launch_look`).
+    pub launch: u8,
+}
+
+/// Windows 7's feedback on a pinned slot clicked to start its program, `ms` after the click: the
+/// button in front's frame (state 4) lights up and holds until the program's first window takes
+/// the slot, else goes out after `LAUNCH_HOLD_MS`. Measured on the Reference VM at 100% (a pinned
+/// program with no window, 2026-12-10): from 250 ms it lights up, nearly whole by 890 ms, slowing
+/// down; it holds, and from 5050 ms goes out evenly in 1050 ms. 0: nothing shows (over).
+pub fn launch_look(ms: u32) -> u8 {
+    let t = ms as f32;
+    let lit = if t < LAUNCH_HOLD_MS as f32 {
+        let p = ((t - 250.0) / 640.0).clamp(0.0, 1.0);
+        1.0 - (1.0 - p) * (1.0 - p)
+    } else {
+        1.0 - ((t - LAUNCH_HOLD_MS as f32) / 1050.0).min(1.0)
+    };
+    (lit * 255.0).round() as u8
+}
+
+/// When the launch feedback starts going out if no window came (ms after the click).
+pub const LAUNCH_HOLD_MS: u32 = 5050;
+/// When the launch feedback is out.
+pub const LAUNCH_END_MS: u32 = LAUNCH_HOLD_MS + 1050;
+
+/// A program's progress on its button (ITaskbarList3's states; the value is done of 65534, as
+/// the taskbar receives it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
+    /// Green (TBPF_NORMAL).
+    Normal(u16),
+    /// Yellow (TBPF_PAUSED).
+    Paused(u16),
+    /// Red (TBPF_ERROR).
+    Error(u16),
+    /// The marquee (TBPF_INDETERMINATE), at this time of the bar's clock in milliseconds.
+    Indeterminate(u32),
+}
+
+/// A button's flashing, as the taskbar hears it (measured on the Reference VM at 100%): `on` since
+/// the window's last HSHELL_FLASH, else since the HSHELL_REDRAW that ended it; `ms` how long ago.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Flash {
+    pub on: bool,
+    pub ms: u32,
+}
+
+/// The flashing button's light (`Flash`), 0xRRGGBB (measured).
+pub const FLASH_LIGHT: u32 = 0xFFE466;
+
+/// How much of a flashing button's orange (the theme's state 7, under the frame) and of its light
+/// (`FLASH_LIGHT`, over the orange) show, of 255 (measured on the Reference VM: each HSHELL_FLASH
+/// lights both within 50 ms; they hold 1050 ms, then dim five times 2020 ms each, down and up, to
+/// half the orange and a sixth of the light, then in 2000 ms the light goes out and the orange is
+/// whole, and stays; an HSHELL_REDRAW lights both and puts the light out in 400 ms, the orange in
+/// 560). The halves of FlashWindowEx's blinks (530 ms) end before the dimming.
+pub fn flash_look(flash: Flash) -> (u8, u8) {
+    let t = flash.ms as f32;
+    let (orange, light) = if !flash.on {
+        ((1.0 - t / 560.0).max(0.0), (1.0 - t / 400.0).max(0.0).powf(1.5))
+    } else if t < 50.0 {
+        (t / 50.0, t / 50.0)
+    } else if t < 1050.0 {
+        (1.0, 1.0)
+    } else if t < 11150.0 {
+        let p = (t - 1050.0) % 4040.0 / 2020.0;
+        let d = if p < 1.0 { p } else { 2.0 - p };
+        (1.0 - 0.51 * d, 1.0 - 0.83 * d)
+    } else {
+        let s = ((t - 11150.0) / 2000.0).min(1.0);
+        (0.49 + 0.51 * s, 0.17 * (1.0 - (s * 1.6).min(1.0)).powi(2))
+    };
+    ((orange * 255.0).round() as u8, (light * 255.0).round() as u8)
 }
 
 /// Windows 7's light over a running program's button under the pointer (its "colour hot-track"):
@@ -391,7 +470,7 @@ pub fn hot_colour(icon: &Icon) -> u32 {
 impl Slot {
     /// A slot of `kind` with its picture: one window, not under the pointer.
     pub fn new(kind: SlotKind, icon: Option<Icon>) -> Slot {
-        Slot { kind, icon, windows: 1, hot: false, pressed: false, flashing: false, light: None }
+        Slot { kind, icon, windows: 1, hot: false, pressed: false, flash: None, light: None, progress: None, launch: 0 }
     }
 
     /// The task button picture's state (1014: 1 running, 2 under the pointer, 3 pressed, 4 in
@@ -402,7 +481,8 @@ impl Slot {
             SlotKind::Pinned if self.pressed => Some(10),
             SlotKind::Pinned if self.hot => Some(9),
             SlotKind::Pinned => None,
-            SlotKind::Running if self.flashing => Some(7),
+            // Flashing: the running frame over the orange (`paint_slot`), under the pointer too.
+            SlotKind::Running if self.flash.is_some() => Some(1),
             SlotKind::Running if self.pressed => Some(3),
             SlotKind::Running if self.hot => Some(2),
             SlotKind::Running => Some(1),
@@ -445,6 +525,9 @@ pub struct SevenBar {
     /// Aero: the glass behind the bar (`glass::glass`, the layout's size), the theme's composited
     /// pictures laid over it. None: Windows 7 Basic.
     pub glass: Option<Framebuffer>,
+    /// The language button's letters ("FR"; empty: no button, `Layout::language`) and its box.
+    pub language: String,
+    pub language_box: Press,
 }
 
 /// Where everything goes on a bar `width` wide.
@@ -472,6 +555,9 @@ pub struct Layout {
     pub height: i32,
     /// How wide a theme picture's one-pixel margin lines are drawn (`thick_lines`; 1 as Windows 7).
     pub thick: i32,
+    /// The language button (`SevenBar::language`), right before the zone; the slots and the page
+    /// arrows end before it. Empty (at the zone): no button.
+    pub language: Rect,
 }
 
 /// The room the slots share on a bar whose zone begins at `zone`: from the first slot to a column
@@ -531,30 +617,31 @@ pub fn layout(width: i32, slots: usize, icons: usize, clock_space: i32) -> Layou
 
 /// `layout` for a page of a full bar (100%).
 pub fn layout_paged(width: i32, slots: usize, icons: usize, clock_space: i32) -> Layout {
-    lay(Dpi::P100, width, slots, icons, clock_space, true, true)
+    lay(Dpi::P100, width, slots, icons, clock_space, true, true, 0)
 }
 
 /// `layout` at the scale `dpi` (every length in the screen's own pixels).
 pub fn layout_at(dpi: Dpi, width: i32, slots: usize, icons: usize, clock_space: i32) -> Layout {
-    layout_with(dpi, width, slots, icons, clock_space, true)
+    layout_with(dpi, width, slots, icons, clock_space, true, 0)
 }
 
-/// `layout_at` with the hidden-icons arrow shown or not (brief 125: not when no icon is hidden).
-pub fn layout_with(dpi: Dpi, width: i32, slots: usize, icons: usize, clock_space: i32, arrow: bool) -> Layout {
-    let unpaged = lay(dpi, width, 0, icons, clock_space, false, arrow);
-    let paged = slot_widths(dpi, slot_room(dpi, unpaged.zone, false), slots).is_none();
-    lay(dpi, width, slots, icons, clock_space, paged, arrow)
+/// `layout_at` with the hidden-icons arrow shown or not (brief 125: not when no icon is hidden),
+/// and the language button `language` columns wide (0: none).
+pub fn layout_with(dpi: Dpi, width: i32, slots: usize, icons: usize, clock_space: i32, arrow: bool, language: i32) -> Layout {
+    let unpaged = lay(dpi, width, 0, icons, clock_space, false, arrow, language);
+    let paged = slot_widths(dpi, slot_room(dpi, unpaged.language.x, false), slots).is_none();
+    lay(dpi, width, slots, icons, clock_space, paged, arrow, language)
 }
 
 /// `layout_paged` at the scale `dpi`: the page arrows shown, the slots in the paged room (a last
 /// page of few slots at their full width).
 pub fn layout_paged_at(dpi: Dpi, width: i32, slots: usize, icons: usize, clock_space: i32) -> Layout {
-    lay(dpi, width, slots, icons, clock_space, true, true)
+    lay(dpi, width, slots, icons, clock_space, true, true, 0)
 }
 
-/// `layout_paged_at` with the hidden-icons arrow shown or not (brief 125).
-pub fn layout_paged_with(dpi: Dpi, width: i32, slots: usize, icons: usize, clock_space: i32, arrow: bool) -> Layout {
-    lay(dpi, width, slots, icons, clock_space, true, arrow)
+/// `layout_paged_at` with the hidden-icons arrow shown or not (brief 125) and the language button.
+pub fn layout_paged_with(dpi: Dpi, width: i32, slots: usize, icons: usize, clock_space: i32, arrow: bool, language: i32) -> Layout {
+    lay(dpi, width, slots, icons, clock_space, true, arrow, language)
 }
 
 /// The column the box of hidden icons is centred on (brief 125): the middle of the arrow's
@@ -569,7 +656,7 @@ pub const fn overflow_centre(dpi: Dpi, zone: i32) -> i32 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn lay(dpi: Dpi, width: i32, slots: usize, icons: usize, clock_space: i32, paged: bool, arrow_shown: bool) -> Layout {
+fn lay(dpi: Dpi, width: i32, slots: usize, icons: usize, clock_space: i32, paged: bool, arrow_shown: bool, language: i32) -> Layout {
     let h = dpi.height();
     let show_desktop = Rect::new(width - SHOW_DESKTOP_W, 0, SHOW_DESKTOP_W, h);
     let last = width - SHOW_DESKTOP_W - 1; // the zone's last column
@@ -588,8 +675,10 @@ fn lay(dpi: Dpi, width: i32, slots: usize, icons: usize, clock_space: i32, paged
         icons_end - tray_x
     };
     let tray_icons = (0..n).map(|i| Rect::new(zone + tray_x + step * i, dpi.tray_y(), icon, icon)).collect();
+    // The language button right before the zone: the slots' room ends before it.
+    let band_end = zone - language;
     // More than a page holds (a caller's mistake): the narrowest slots, past the room.
-    let widths = slot_widths(dpi, slot_room(dpi, zone, paged), slots).unwrap_or_else(|| vec![dpi.min_step() - SLOT_GAP; slots]);
+    let widths = slot_widths(dpi, slot_room(dpi, band_end, paged), slots).unwrap_or_else(|| vec![dpi.min_step() - SLOT_GAP; slots]);
     let mut x = dpi.first_slot();
     let slots = widths
         .iter()
@@ -609,7 +698,7 @@ fn lay(dpi: Dpi, width: i32, slots: usize, icons: usize, clock_space: i32, paged
         Rect::new(zone + px, py, pw, ph)
     };
     Layout {
-        pages: paged.then(|| Rect::new(zone - PAGE_W, 0, PAGE_W, h)),
+        pages: paged.then(|| Rect::new(band_end - PAGE_W, 0, PAGE_W, h)),
         width,
         zone,
         slots,
@@ -623,7 +712,75 @@ fn lay(dpi: Dpi, width: i32, slots: usize, icons: usize, clock_space: i32, paged
         dpi,
         height: h,
         thick: 1,
+        language: Rect::new(band_end, 0, language, h),
     }
+}
+
+/// Windows 7's language button (its language bar docked in the bar), measured on the VM's "FR"
+/// over black and white backdrops at 96, 120, 144 and 192 dpi (168: its letters on the wallpaper,
+/// the width between, PROVISIONAL): the band from the programs' band's end (its fade ends there)
+/// to the zone, 35, 40, 47, 52, 58 wide; the letters' ink 11, 11, 12, 12, 13 in from its left,
+/// their tops on rows 13, 17, 20, 23, 26. Under the pointer and pressed (96, 120, 144, 192 dpi;
+/// 168 between): its box 7 in from the band's left, 20, 24, 28, 32, 36 wide and 26, 30, 34, 38,
+/// 42 high (its top and bottom rows empty), centred in the bar's height less 4.
+const LANGUAGE_FR_W: [i32; 5] = [35, 40, 47, 52, 58];
+const LANGUAGE_INK_X: [i32; 5] = [11, 11, 12, 12, 13];
+const LANGUAGE_TOP: [i32; 5] = [13, 17, 20, 23, 26];
+const LANGUAGE_BOX_W: [i32; 5] = [20, 24, 28, 32, 36];
+const LANGUAGE_BOX_H: [i32; 5] = [26, 30, 34, 38, 42];
+const LANGUAGE_BOX_PIC: ArtPic = crate::art::pic_exactly::<{ 13 * 87 * 4 }>("seven/lang-button-1046-pm", Look::Win7);
+
+/// The language button's box for its letters `text` (`language_w`'s band at `band`), in a bar
+/// `h` high.
+fn language_box(dpi: Dpi, font: &Font, text: &str, band: Rect) -> Rect {
+    let (w, h) = (dpi.measured(LANGUAGE_BOX_W) + ink(font, text).1 - ink(font, "FR").1, dpi.measured(LANGUAGE_BOX_H));
+    Rect::new(band.x + 7, (band.h - 4 - h) / 2, w, h)
+}
+
+/// Lays the language button's box `at` in its state `press`: picture 1046 as a nine-grid (sizing
+/// margins 6, 6, 15, 13).
+fn lay_language_box(fb: &mut Framebuffer, press: Press, at: Rect) {
+    if press == Press::Normal {
+        return;
+    }
+    for y in 0..at.h {
+        let sy = press.index() * 29 + grid_index(y, at.h, 29, 15, 13);
+        for x in 0..at.w {
+            fb.over_premultiplied(at.x + x, at.y + y, px(LANGUAGE_BOX_PIC.bytes(), 13, grid_index(x, at.w, 13, 6, 6), sy));
+        }
+    }
+}
+
+/// `stretch_index`, and for a box narrower than its two margins Windows 7's rule (its 26 rows
+/// at 96 dpi): the margins squeezed in proportion (the first rounded down), each by nearest
+/// neighbour.
+fn grid_index(d: i32, dn: i32, sn: i32, a: i32, b: i32) -> i32 {
+    if dn >= a + b {
+        return stretch_index(d, dn, sn, a, b);
+    }
+    let first = a * dn / (a + b);
+    if d < first { (2 * d + 1) * a / (2 * first) } else { sn - b + (2 * (d - first) + 1) * b / (2 * (dn - first)) }
+}
+
+/// The language button's width for its letters `text` in `font` (the clock's letters): FR's
+/// measured width, wider or narrower by the letters' ink (PROVISIONAL: only FR was seen).
+pub fn language_w(dpi: Dpi, font: &Font, text: &str) -> i32 {
+    dpi.measured(LANGUAGE_FR_W) + ink(font, text).1 - ink(font, "FR").1
+}
+
+/// Where the language button's letters `text` are drawn in `font` (the pen's column from the
+/// button's left, the cell's top row).
+pub fn language_letters_at(dpi: Dpi, font: &Font, text: &str) -> (i32, i32) {
+    (dpi.measured(LANGUAGE_INK_X) - ink(font, text).0, dpi.measured(LANGUAGE_TOP) - ink_top(font, text))
+}
+
+/// The first row of the font's cell with ink in any of `text`'s letters.
+fn ink_top(font: &Font, text: &str) -> i32 {
+    let first = |ch| {
+        let g = font.glyph(ch);
+        (0..font.height).find(|&row| (0..g.ink_w).any(|c| g.ink[(row * g.ink_w + c) as usize]))
+    };
+    text.chars().filter_map(first).min().unwrap_or(0)
 }
 
 /// The left column of a line of letters `ink_w` wide, centred in the clock's space (the odd
@@ -664,6 +821,10 @@ const FADE_PIC: ArtPic = crate::art::pic_exactly::<{ 40 * 40 * 4 }>("seven/bar-f
 const ZONE_PIC: ArtPic = crate::art::pic_exactly::<{ 40 * 4 }>("seven/bar-zone", Look::Win7);
 const ORB_PIC: ArtPic = crate::art::pic_exactly::<{ 56 * 160 * 4 }>("seven/orb", Look::Win7);
 const BUTTON_PIC: ArtPic = crate::art::pic_exactly::<{ 60 * 400 * 4 }>("seven/task-button-pm", Look::Win7);
+const PROGRESS_GREEN_PIC: ArtPic = crate::art::pic_exactly::<{ 42 * 5 * 4 }>("seven/task-progress-green-pm", Look::Win7);
+const PROGRESS_YELLOW_PIC: ArtPic = crate::art::pic_exactly::<{ 42 * 5 * 4 }>("seven/task-progress-yellow-pm", Look::Win7);
+const PROGRESS_RED_PIC: ArtPic = crate::art::pic_exactly::<{ 42 * 5 * 4 }>("seven/task-progress-red-pm", Look::Win7);
+const PROGRESS_MARQUEE_PIC: ArtPic = crate::art::pic_exactly::<{ 42 * 5 * 4 }>("seven/task-progress-marquee-pm", Look::Win7);
 const EDGE_PIC: ArtPic = crate::art::pic_exactly::<{ 8 * 120 * 4 }>("seven/stack-edge-pm", Look::Win7);
 const EDGE_FRONT_PIC: ArtPic = crate::art::pic_exactly::<{ 8 * 120 * 4 }>("seven/stack-edge-front-pm", Look::Win7);
 const ARROW_BUTTON_PIC: ArtPic = crate::art::pic_exactly::<{ 24 * 160 * 4 }>("seven/tray-arrow-button", Look::Win7);
@@ -815,14 +976,63 @@ fn paint_light(fb: &mut Framebuffer, dpi: Dpi, light: Light, x0: i32, w: i32, h:
     }
 }
 
-/// Paints a program slot in `r` (its light, its frame, a stack's edge, its picture).
+/// Lays a program's progress (`Progress`) over a button `w` wide and `h` high at column `x0`, under
+/// its light and frame (measured on the Reference VM at 100% and 125%): the theme's 42x5 picture,
+/// its rows stretched (margins 2, 2), its columns over round(w x done / 65534), at least 4, wide
+/// (a fill narrower than the picture's side margins is them, ending at the fill's end); the marquee
+/// as wide as the button, crossing it from outside left to outside right every 1500 ms.
+fn paint_progress(fb: &mut Framebuffer, progress: Progress, x0: i32, w: i32, h: i32) {
+    let (pic, left, right, done) = match progress {
+        Progress::Normal(v) => (PROGRESS_GREEN_PIC, 2, 3, v),
+        Progress::Error(v) => (PROGRESS_RED_PIC, 2, 3, v),
+        Progress::Paused(v) => (PROGRESS_YELLOW_PIC, 2, 2, v),
+        Progress::Indeterminate(_) => (PROGRESS_MARQUEE_PIC, 0, 0, 0),
+    };
+    let (x, fill) = match progress {
+        Progress::Indeterminate(ms) => ((ms % 1500) as i32 * 2 * w / 1500 - w, w),
+        _ => {
+            let fill = ((i64::from(w) * i64::from(done) + 32767) / 65534).max(4) as i32;
+            (fill - fill.max(left + right), fill.max(left + right))
+        }
+    };
+    for y in 0..h {
+        let sy = stretch_index(y, h, 5, 2, 2);
+        for dx in (-x).max(0)..fill.min(w - x) {
+            fb.over_premultiplied(x0 + x + dx, y, px(pic.bytes(), 42, stretch_index(dx, fill, 42, left, right), sy));
+        }
+    }
+}
+
+/// Paints a program slot in `r` (its progress, a flashing one's orange, its light, its frame, a
+/// stack's edge, its picture).
 fn paint_slot(fb: &mut Framebuffer, dpi: Dpi, slot: &Slot, r: Rect, t: i32) {
     let frame_w = frame_w(r.w, slot.windows);
-    if let Some(light) = slot.light {
+    if let Some(progress) = slot.progress {
+        paint_progress(fb, progress, r.x, frame_w, r.h);
+    }
+    if let Some((orange, lit)) = slot.flash.map(flash_look) {
+        // The orange under the running frame, its light between (no light from the pointer).
+        for y in 0..r.h {
+            let sy = 6 * HEIGHT + row_of(y, r.h, 3, 3, t);
+            for dx in 0..frame_w {
+                fb.over_premultiplied(r.x + dx, y, mix(0, px(BUTTON_PIC.bytes(), SLOT_W, stretch_thick(dx, frame_w, SLOT_W, 3, 3, t), sy), orange));
+            }
+        }
+        // Its middle one column right of the button's (measured at 100%).
+        paint_light(fb, dpi, Light { x: r.x + frame_w / 2 - 1, colour: FLASH_LIGHT, lit }, r.x, frame_w, r.h);
+    } else if let Some(light) = slot.light {
         paint_light(fb, dpi, light, r.x, frame_w, r.h);
     }
     if let Some(state) = slot.frame_state() {
         lay_stretched(fb, BUTTON_PIC, SLOT_W, state, r.x, frame_w, r.h, t);
+    } else if slot.launch > 0 {
+        // The launch feedback: the frame in front, faded (`launch_look`).
+        for y in 0..r.h {
+            let sy = 3 * HEIGHT + row_of(y, r.h, 3, 3, t);
+            for dx in 0..frame_w {
+                fb.over_premultiplied(r.x + dx, y, mix(0, px(BUTTON_PIC.bytes(), SLOT_W, stretch_thick(dx, frame_w, SLOT_W, 3, 3, t), sy), slot.launch));
+            }
+        }
     }
     if slot.windows >= 2 {
         let edge = if slot.windows == 2 { 2 } else { 3 };
@@ -861,15 +1071,17 @@ pub fn background(l: &Layout, x: i32, y: i32) -> u32 {
         2
     };
     let left_end = l.dpi.left_zone_end();
-    if x <= left_end || x >= l.zone {
+    // (the programs' band ends at the language button, which stands on the zone's own colour)
+    let band_end = l.language.x;
+    if x <= left_end || x >= band_end {
         return px(ZONE_PIC, 1, 0, y);
     }
     if x <= left_end + FADE {
         // the left fade is the right one mirrored
         return px(FADE_PIC, 40, FADE - (x - left_end - 1), y);
     }
-    if x >= l.zone - FADE {
-        return px(FADE_PIC, 40, x - (l.zone - 40), y);
+    if x >= band_end - FADE {
+        return px(FADE_PIC, 40, x - (band_end - 40), y);
     }
     px(FADE_PIC, 40, 0, y)
 }
@@ -884,10 +1096,10 @@ pub fn aero_overlay(l: &Layout, x: i32, y: i32) -> u32 {
     }
     let row = if y < 2 * l.thick { y / l.thick } else { 2 };
     let left_end = l.dpi.left_zone_end();
-    if x <= left_end || x >= l.zone {
+    if x <= left_end || x >= l.language.x {
         return px(AERO_BAR_PIC, 1, 0, row);
     }
-    px(AERO_BAND_PIC, 79, stretch_index(x - left_end - 1, l.zone - left_end - 1, 79, FADE, FADE), row)
+    px(AERO_BAND_PIC, 79, stretch_index(x - left_end - 1, l.language.x - left_end - 1, 79, FADE, FADE), row)
 }
 
 /// The orb's premultiplied picture (side, bytes), where explorer.exe's bitmap is drawn: above
@@ -1028,6 +1240,15 @@ pub fn paint(fb: &mut Framebuffer, bar: &SevenBar, l: &Layout, font: &Font) {
         lay_box(fb, TRAY_BOX_PIC, 31, press, lit, Rect::new(r.x - r.w / 4, top, r.w * 3 / 2, h - top), l.thick);
     }
     lay_box(fb, CLOCK_BOX_PIC, 55, bar.clock_box, 255, Rect::new(l.clock.0, top, l.clock.1 - l.clock.0 + 1, h - top), l.thick);
+    // The language button: under the pointer or pressed, its box; its letters white, at their
+    // measured place (in Segoe UI 9 pt with ClearType: Windows 7's a row or two shorter,
+    // PROVISIONAL).
+    if l.language.w > 0 {
+        let b = l.language;
+        lay_language_box(fb, bar.language_box, language_box(dpi, font, &bar.language, b));
+        let (x, y) = language_letters_at(dpi, font, &bar.language);
+        font.draw(fb, b.x + x, y, &bar.language, CLOCK_COLOR);
+    }
     // Each notification icon at the scale's size (16, 20, 24, 28, 32: Windows 7's own, scales.md),
     // from the program's own picture (handed at its own size: shrunk by averaging; a 16 enlarged
     // the same way, area by area, never nearest; brief 120, the owner's tiny icons at 1.5).
@@ -1296,16 +1517,64 @@ mod tests {
     /// pressed, 7 flashing); a pinned program not running has a frame only under the pointer and
     /// pressed. The face under the icon is the theme's own (a white of about 0x15 to 0x20 over the
     /// bar, lighter at the top): over the body a running slot's middle is the body lightened by it.
+    /// Measured on the Reference VM at 100% (a 60-column button): the green fill's columns at 0
+    /// to 7% (the picture's side margins ending at column 4), 8% (5 wide), 50% and 99%; the marquee
+    /// halfway through its 1500 ms lies over the whole button.
+    #[test]
+    fn progress_fills_as_measured() {
+        let cols = |p: Progress| {
+            let mut fb = Framebuffer::new(60, HEIGHT, 0);
+            paint_progress(&mut fb, p, 0, 60, HEIGHT);
+            (0..60).filter(|&x| fb.get(x, 20) & 0xFF_FFFF != 0).collect::<Vec<_>>()
+        };
+        let pct = |v: u64| (v * 65534 / 100) as u16;
+        assert_eq!(cols(Progress::Normal(0)), [0, 1, 2]);
+        assert_eq!(cols(Progress::Normal(pct(7))), [0, 1, 2]);
+        assert_eq!(cols(Progress::Normal(pct(8))), [1, 2, 3]);
+        assert_eq!(cols(Progress::Normal(pct(50))), (1..29).collect::<Vec<_>>());
+        assert_eq!(cols(Progress::Error(pct(99))), (1..58).collect::<Vec<_>>());
+        assert!(cols(Progress::Indeterminate(750)).len() > 40);
+        assert!(cols(Progress::Indeterminate(0)).is_empty());
+    }
+
+    /// Measured on the Reference VM: the launch feedback is dark at the click, about half lit at
+    /// 476 ms and four fifths at 628, whole until 5050 ms, half out at 5575, out at 6100.
+    #[test]
+    fn launch_feedback_follows_the_measured_timing() {
+        assert_eq!((launch_look(0), launch_look(250)), (0, 0));
+        assert!((110..=170).contains(&launch_look(476)) && (190..=230).contains(&launch_look(628)));
+        assert_eq!((launch_look(890), launch_look(5050)), (255, 255));
+        assert!((120..=135).contains(&launch_look(5575)));
+        assert_eq!(launch_look(LAUNCH_END_MS), 0);
+    }
+
+    /// Measured on the Reference VM: a flash lights at once and holds, dims to half the orange
+    /// and a sixth of the light 3070 ms after, settles to the whole orange without its light; a
+    /// redraw puts both out within 600 ms.
+    #[test]
+    fn flash_follows_the_measured_timing() {
+        let at = |on, ms| flash_look(Flash { on, ms });
+        assert_eq!(at(true, 0), (0, 0));
+        assert_eq!(at(true, 500), (255, 255));
+        assert_eq!(at(true, 3070), (125, 43));
+        assert_eq!(at(true, 30000), (255, 0));
+        assert_eq!(at(false, 0), (255, 255));
+        assert_eq!(at(false, 600), (0, 0));
+    }
+
     #[test]
     fn slots_take_the_themes_states() {
-        let s = |kind, hot, pressed, flashing| Slot { kind, icon: None, windows: 1, hot, pressed, flashing, light: None }.frame_state();
+        let s = |kind, hot, pressed, flashing: bool| {
+            let flash = flashing.then_some(Flash { on: true, ms: 0 });
+            Slot { kind, icon: None, windows: 1, hot, pressed, flash, light: None, progress: None, launch: 0 }.frame_state()
+        };
         assert_eq!(s(SlotKind::Pinned, false, false, false), None);
         assert_eq!(s(SlotKind::Pinned, true, false, false), Some(9));
         assert_eq!(s(SlotKind::Pinned, true, true, false), Some(10));
         assert_eq!(s(SlotKind::Running, false, false, false), Some(1));
         assert_eq!(s(SlotKind::Running, true, false, false), Some(2));
         assert_eq!(s(SlotKind::Running, true, true, false), Some(3));
-        assert_eq!(s(SlotKind::Running, false, false, true), Some(7));
+        assert_eq!(s(SlotKind::Running, true, true, true), Some(1));
         assert_eq!(s(SlotKind::Front, false, false, false), Some(4));
         assert_eq!(s(SlotKind::Front, true, false, false), Some(5));
         assert_eq!(s(SlotKind::Front, true, true, false), Some(6));
@@ -1326,6 +1595,33 @@ mod tests {
         assert_eq!(stretch_index(51, 52, 60, 3, 3), 59);
     }
 
+    #[test]
+    fn the_language_box_takes_windows_7s_rows() {
+        // Captured at 96 dpi (26 rows, lower than the margins) and 192 (42: the middle row stretched).
+        let rows = |dn| (0..dn).map(|y| grid_index(y, dn, 29, 15, 13)).collect::<Vec<_>>();
+        assert_eq!(rows(26), [0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]);
+        assert_eq!(rows(42)[..17], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 15]);
+        assert_eq!(rows(42)[29..], [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]);
+        // At 96 dpi the box is 20 x 26, 7 in from the band and 5 down in the 40-row bar.
+        let (dpi, font) = (Dpi::P100, Dpi::P100.letters(false));
+        assert_eq!(language_box(dpi, font, "FR", Rect::new(100, 0, 35, 40)), Rect::new(107, 5, 20, 26));
+    }
+
+    /// Windows 7's language button stands right before the zone, which stays where it was; the
+    /// slots and the page arrows end before it; without it, nothing moves.
+    #[test]
+    fn the_language_button_stands_before_the_zone() {
+        for dpi in [Dpi::P100, Dpi::P150, Dpi::P200] {
+            let none = layout_with(dpi, 1024, 4, 2, 70, true, 0);
+            let with = layout_with(dpi, 1024, 4, 2, 70, true, 30);
+            assert_eq!((with.zone, &with.tray_icons), (none.zone, &none.tray_icons));
+            assert_eq!((with.language, none.language.w), (Rect::new(none.zone - 30, 0, 30, none.height), 0));
+            assert!(with.slots.iter().all(|r| r.right() < with.language.x));
+            let paged = layout_paged_with(dpi, 1024, 4, 2, 70, true, 30);
+            assert_eq!(paged.pages.map(|p| p.right()), Some(paged.language.x));
+        }
+    }
+
     /// Brief 125: with nothing hidden the arrow is not drawn and the icons start 3 columns into the
     /// zone, which moves right by the arrow's button (24 at 100%); with it, as measured (zone 864
     /// on the owner's 1024 bar); the box is centred on the arrow's picture.
@@ -1333,8 +1629,8 @@ mod tests {
     fn the_arrow_shows_only_with_something_hidden() {
         let font = Font::parse(include_str!("../../tests/fixtures/tahoma-11px.font")).unwrap();
         for dpi in [Dpi::P100, Dpi::P150, Dpi::P200] {
-            let with = layout_with(dpi, 1024, 0, 2, 70, true);
-            let without = layout_with(dpi, 1024, 0, 2, 70, false);
+            let with = layout_with(dpi, 1024, 0, 2, 70, true, 0);
+            let without = layout_with(dpi, 1024, 0, 2, 70, false, 0);
             assert!(with.arrow_shown && !without.arrow_shown);
             assert_eq!(without.zone - with.zone, dpi.tray_x() - NO_ARROW_X);
             assert_eq!(without.tray_icons[0].x, without.zone + NO_ARROW_X);
@@ -1349,7 +1645,7 @@ mod tests {
             assert_ne!(a.get(x, y), b.get(x, y));
             assert_eq!(b.get(x, y), background(&without, x, y));
         }
-        assert_eq!(layout_with(Dpi::P100, 1024, 0, 2, 70, true).zone, 864);
+        assert_eq!(layout_with(Dpi::P100, 1024, 0, 2, 70, true, 0).zone, 864);
         assert_eq!(overflow_centre(Dpi::P100, 864), 874);
         assert_eq!(overflow_centre(Dpi::P125, 100), 100 + 3 + 12);
         assert_eq!(overflow_centre(Dpi::P150, 100), 100 + 7 + 14);

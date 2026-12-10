@@ -40,6 +40,8 @@ pub struct BarLayout {
     /// Windows 7's page each task's slot is on (brief 116: the pages hold every slot in its order,
     /// pinned ones too, so a task's page is not its index over the page's size); empty elsewhere.
     pub task_pages: Vec<usize>,
+    /// Windows 7's language button (`paint::Bar::language`), while it shows.
+    pub language: Option<Rect>,
 }
 
 impl BarLayout {
@@ -148,6 +150,7 @@ pub fn bar_with(
         show_desktop: None,
         tray_arrow: None,
         task_pages: Vec::new(),
+        language: None,
     }
 }
 

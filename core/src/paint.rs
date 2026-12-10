@@ -82,6 +82,13 @@ pub struct Bar {
     /// the bar's pixels: a running program's light stands there): `seven_bar::step_glow` moves them.
     pub glow: Vec<(PointerPart, f32, i32)>,
     pub task_windows: Vec<usize>,
+    /// Windows 7's bar style: each task's progress on its button (by the index into `tasks`).
+    pub task_progress: Vec<Option<crate::seven::Progress>>,
+    /// Windows 7's launch feedback: the pinned program (an index into `pinned`) just started from
+    /// its slot, and how lit (`seven::launch_look`).
+    pub seven_launch: Option<(usize, u8)>,
+    /// Windows 7's bar style: each task's flashing (by the index into `tasks`).
+    pub task_flash: Vec<Option<crate::seven::Flash>>,
     /// The scale Windows 7's bar is drawn for in the screen's own pixels (brief 116, step 5: at
     /// Bevel95's sizes 1.25, 1.5 and 2 under the 7 style, not enlarged); 100% everywhere else.
     pub seven_dpi: crate::seven::Dpi,
@@ -103,6 +110,9 @@ pub struct Bar {
     /// while an icon is hidden (`Some`), and whether the area is opened out to show them all
     /// (`Some(true)`: the arrow points right). `None`: no arrow, as before.
     pub xp_arrow: Option<bool>,
+    /// Under the 7 style, Windows 7's language button left of the notification area: its letters
+    /// ("FR"), while Windows has more than one input language. None: no button.
+    pub language: Option<String>,
 }
 
 /// A part of the bar under the pointer (XP's and 7's styles).
@@ -122,6 +132,8 @@ pub enum PointerPart {
     TrayIcon(usize),
     /// The clock (Windows 7's only).
     Clock,
+    /// The language button (Windows 7's only).
+    Language,
 }
 
 /// A live program picture on the bar (not one of the old Windows' own cut pictures): a pinned
@@ -694,6 +706,9 @@ pub struct Menu {
     /// program entries it stands in for (put back by Back).
     pub seven_list: Option<crate::seven::menu::List>,
     pub seven_saved: Vec<MenuEntry>,
+    /// Windows 7's Start menu while it searches (`seven::search`): the text typed and the results;
+    /// its result entries stand where the programs stood (kept in `seven_saved`).
+    pub seven_search: Option<Box<crate::seven::search::Search>>,
     /// The scale Windows 7's popup menus and list are drawn at (`MenuStyle::SevenPopup`, `SevenList`).
     pub seven_dpi: Option<crate::seven::Dpi>,
 }
@@ -1172,6 +1187,7 @@ fn paint_scrolled(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, menu: &Men
         seven: None,
         seven_list: None,
         seven_saved: Vec::new(),
+        seven_search: None,
         seven_dpi: menu.seven_dpi,
     };
     let part_layout = MenuLayout {

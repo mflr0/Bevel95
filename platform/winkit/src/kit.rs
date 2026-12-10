@@ -596,10 +596,10 @@ impl<H: Hosted> Host<H> {
             }
             WM_MOUSEMOVE => {
                 let (x, y) = at(lparam);
-                // The kit's Luna skin: a control under the pointer shows its hot state; the window
+                // The kit's Luna and Aero skins: a control under the pointer shows its hot state; the window
                 // is painted again only when the part under the pointer changes.
                 let mut hot_changed = false;
-                if self.look.theme.colors.luna {
+                if self.look.theme.colors.luna || self.look.theme.colors.aero {
                     self.hot_at = Some((x, y));
                     let part = form.hit(x, y);
                     let area = form.hot_area(x, y);

@@ -331,6 +331,51 @@ pub fn slid(ms: f32) -> f32 {
     1.0 - (1.0 - t) * (1.0 - t)
 }
 
+/// How far below their place the previews stand at the share `alpha` of a fade: they rise as they
+/// fade in and sink as they fade out, 16 pixels at 100% from nothing to whole (the VM's films at
+/// 100%, 60 a second: 10 at .30, 6 at .69, 3 at .87, 1 at .97 in; 4 at .79, 9 at .57, 14 at .29,
+/// 16 at .02 out).
+pub fn sunk(dpi: Dpi, alpha: u8) -> i32 {
+    (16 * dpi.quarters() * (255 - i32::from(alpha)) + 4 * 255 / 2) / (4 * 255)
+}
+
+/// A window of the shown button closed or opened: its entry goes (or comes) at once and the
+/// previews take their new width over `REGROUP_MS`, slow, quick then slow (`regrouped`), the
+/// entries on either side of the gap moving with the frame's edges (the VM's films at 100%, 3
+/// windows to 2 and 2 to 3: .22-.36 at 100-120 ms, .65-.84 at 190-200 ms, .97-.99 at 260-270
+/// ms). The last window closing takes them away at once.
+pub const REGROUP_MS: f32 = 280.0;
+
+/// How far the previews went to their new width (0 to 1) `ms` after a window closed or opened.
+pub fn regrouped(ms: f32) -> f32 {
+    let t = (ms / REGROUP_MS).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The previews `p` of the way from `from` to `to` (the same button's after a window closed or
+/// opened): the window as `between`, each entry of `to` from where `from` showed it (`was[i]`, its
+/// index there) to its place; a new entry stays with the frame's right edge.
+pub fn regroup(from: &Layout, to: &Layout, was: &[Option<usize>], p: f32) -> Layout {
+    let mut now = between(from, to, p);
+    let (dx, _) = shift(to, now.frame);
+    for (i, e) in now.entries.iter_mut().enumerate() {
+        let x = match was.get(i).copied().flatten().and_then(|j| from.entries.get(j)) {
+            // Its place on the screen, from the old to the new, in the moving window.
+            Some(old) => {
+                let (a, b) = (from.window.x + old.entry.x, to.window.x + to.entries[i].entry.x);
+                a + ((b - a) as f32 * p).round() as i32 - now.window.x - to.entries[i].entry.x
+            }
+            None => now.frame.w - to.frame.w,
+        };
+        let d = x - dx;
+        for r in [&mut e.entry, &mut e.picture, &mut e.icon, &mut e.close] {
+            r.x += d;
+        }
+        e.title_x += d;
+    }
+    now
+}
+
 /// How far `l`'s entries move to stand in a frame `frame`: centred across, kept at its bottom.
 fn shift(l: &Layout, frame: Rect) -> (i32, i32) {
     ((frame.w - l.frame.w) / 2, frame.h - l.frame.h)
@@ -433,8 +478,41 @@ mod tests {
         assert!(slid(SLIDE_MS / 2.0) > 0.7, "quick at first");
     }
 
+    /// The previews rise 16 pixels at 100% as they fade in and sink as they fade out (the VM's films).
+    #[test]
+    fn the_previews_rise_as_they_show() {
+        assert_eq!((sunk(Dpi::P100, 0), sunk(Dpi::P100, 255)), (16, 0));
+        // The films' pairs within a pixel or two: 10 at .30, 6 at .69, 3 at .87.
+        assert_eq!([77, 176, 222].map(|a| sunk(Dpi::P100, a)), [11, 5, 2]);
+        assert_eq!(sunk(Dpi::P150, 0), 24);
+    }
+
+    /// Three windows to two (the second closed, the VM's `pvk`): the window narrows about its
+    /// middle from 3 entries to 2, the first entry moving with the left edge, the third with the
+    /// right; from 2 to 3, the new entry comes in at the right edge.
+    #[test]
+    fn a_closed_window_leaves_the_row_closing_up() {
+        let button = Rect::new(440, 1040, 62, 40);
+        let three = layout(Dpi::P100, &[(584, 362); 3], button, 1040, screen()).unwrap();
+        let two = layout(Dpi::P100, &[(584, 362); 2], button, 1040, screen()).unwrap();
+        let was = [Some(0), Some(2)];
+        assert_eq!(regroup(&three, &two, &was, 1.0), two);
+        let start = regroup(&three, &two, &was, 0.0);
+        let on_screen = |l: &Layout, i: usize| l.window.x + l.entries[i].entry.x;
+        assert_eq!((start.window, on_screen(&start, 0), on_screen(&start, 1)), (three.window, on_screen(&three, 0), on_screen(&three, 2)));
+        let half = regroup(&three, &two, &was, 0.5);
+        assert_eq!(on_screen(&half, 0) - half.window.x - half.frame.x, three.entries[0].entry.x - three.frame.x);
+        assert_eq!(half.window.right() - on_screen(&half, 1), three.window.right() - on_screen(&three, 2));
+        let back = regroup(&two, &three, &[Some(0), Some(1), None], 0.5);
+        assert_eq!(back.window.right() - on_screen(&back, 2), three.window.right() - on_screen(&three, 2));
+        // Slow, quick then slow over 280 ms: the films' .22-.36 at 100-120 ms, .65-.84 at 190-200.
+        assert_eq!((regrouped(0.0), regrouped(REGROUP_MS), regrouped(1000.0)), (0.0, 1.0, 1.0));
+        assert!((0.22..0.4).contains(&regrouped(110.0)) && (0.65..0.85).contains(&regrouped(195.0)) && regrouped(265.0) > 0.97);
+    }
+
     #[test]
     fn fades_go_from_nothing_to_whole_and_back() {
+
         assert_eq!((fade_in(0), fade_in(120), fade_in(500)), (0, 255, 255));
         assert_eq!((fade_out(0), fade_out(144), fade_out(400)), (255, 0, 0));
         assert!(fade_in(60) > fade_in(30) && fade_out(60) < fade_out(30));

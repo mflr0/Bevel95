@@ -33,7 +33,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetForegroundWindow, HWND_TOPMOST, IsWindow, KillTimer,
     SW_SHOW, SWP_NOACTIVATE, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+    WM_CAPTURECHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
     WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -97,7 +97,7 @@ pub fn is_open() -> bool {
 /// The pictures of `keys`, as the notification area holds them (`None`: gone or none given).
 fn pictures(keys: &[Key]) -> Vec<Option<Icon>> {
     let shown = tray::shown();
-    keys.iter().map(|k| shown.iter().find(|i| i.key() == *k).and_then(|i| i.picture.clone())).collect()
+    keys.iter().map(|k| crate::bar::own_picture(*k).or_else(|| shown.iter().find(|i| i.key() == *k).and_then(|i| i.picture.clone()))).collect()
 }
 
 /// Opens the box over the arrow (`bar::tray_box_anchor`: under the 7 style with icons hidden;
@@ -194,7 +194,6 @@ fn in_layout(o: &Open, x: i32, y: i32) -> (i32, i32) {
 /// Closes the box (if open; returns whether it was). With `give_back_focus`, the window that had
 /// the focus before gets it back (after Esc; not after a press elsewhere).
 pub fn close(give_back_focus: bool) -> bool {
-    forget_drag();
     let Some(open) = OPEN.with(|cell| cell.try_borrow_mut().ok().and_then(|mut o| o.take())) else {
         return false;
     };
@@ -270,6 +269,18 @@ pub fn cell_on_screen(key: Key) -> Option<Rect> {
     .flatten()
 }
 
+/// The open box on the screen, for a drag of its icons (GitHub issue 13): its window (without
+/// Aero's shadow) and each icon's picture, in order.
+pub fn icons_on_screen() -> Option<(Rect, Vec<(Key, Rect)>)> {
+    with_open(|o| {
+        let icons = o.keys.iter().zip(&o.layout.icons).map(|(k, r)| {
+            let c = o.factor.rect(*r);
+            (*k, Rect::new(o.rect.x + c.x, o.rect.y + c.y, c.w, c.h))
+        });
+        (o.rect, icons.collect())
+    })
+}
+
 /// The icon under a point of the box (pixels from its corner).
 fn key_at(x: i32, y: i32) -> Option<Key> {
     with_open(|o| {
@@ -286,29 +297,13 @@ fn cursor() -> POINT {
     at
 }
 
-thread_local! {
-    /// An icon of the box held with the left button (GitHub issue 13): let go over the bar's
-    /// notification area it is dragged out of the box onto the bar, as in Windows 7 (`take_drag`).
-    static DRAGGED: std::cell::Cell<Option<Key>> = const { std::cell::Cell::new(None) };
-}
-
-/// The icon held in the box, if the left button that went down on it has not come up in the box
-/// (the bar asks at a release over it; the press on the bar forgets it).
-pub fn take_drag() -> Option<Key> {
-    DRAGGED.with(|d| d.take())
-}
-
-/// The press on the bar: an icon held in the box earlier is no longer being dragged.
-pub fn forget_drag() {
-    DRAGGED.with(|d| d.set(None));
-}
-
 /// A button went down at (x, y) of the box: on an icon, its program hears of it as from the bar
 /// (`tray::mouse_down`; the tooltip goes). The pointer is not captured, as on the bar: a program
 /// that opens its menu at once must get the mouse. On the "Customize..." line (GitHub issue 13):
 /// the box closes and Bevel95 Settings opens on its Taskbar page with the Notification Icons window
 /// over it (Windows 7's own control panel is not built: Bevel95's windows wear the 2000 frame).
 fn press(x: i32, y: i32, button: Button, at: POINT) {
+    crate::tray_drag::cancel();
     let in_shadow = with_open(|o| {
         let (x, y) = in_layout(o, x, y);
         !Rect::new(0, 0, o.layout.width, o.layout.height).contains(x, y)
@@ -334,22 +329,35 @@ fn press(x: i32, y: i32, button: Button, at: POINT) {
     };
     crate::bar::box_press();
     with_open(|o| o.pressed = Some((key, button)));
-    if button == Button::Left {
-        DRAGGED.with(|d| d.set(Some(key)));
+    // Held with the left button it may be dragged (`tray_drag`): its program hears of the press
+    // only at the release.
+    if button == Button::Left
+        && let Some((hwnd, (_, icons))) = with_open(|o| o.hwnd).zip(icons_on_screen())
+        && let Some(&(_, icon)) = icons.iter().find(|(k, _)| *k == key)
+    {
+        crate::tray_drag::press(hwnd, key, bevel_core::seven::tray_drag::Place::Box, at, icon);
+        return;
     }
-    tray::mouse_down(key, button, at);
+    // Bevel95's own icons and Windows' volume icon act at the release (`bar::own_click`).
+    if crate::bar::own_picture(key).is_none() {
+        tray::mouse_down(key, button, at);
+    }
 }
 
 /// A button came up at (x, y): if it went down on an icon and the pointer is still on that icon,
 /// its program hears of it (`tray::mouse_up`), as on the bar.
 fn release(x: i32, y: i32, button: Button, at: POINT) {
-    if button == Button::Left {
-        forget_drag();
-    }
     let Some((key, _)) = with_open(|o| o.pressed.take_if(|p| p.1 == button)).flatten() else {
         return;
     };
     if key_at(x, y) == Some(key) {
+        if crate::bar::own_click(key, button) {
+            close(false);
+            return;
+        }
+        if crate::tray_drag::take_held(key) {
+            tray::mouse_down(key, button, at);
+        }
         tray::mouse_up(key, button, at);
     }
 }
@@ -468,8 +476,16 @@ pub unsafe extern "system" fn box_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             return 0;
         }
         WM_MOUSEMOVE => {
+            // An icon dragged (it has the mouse then): nothing else.
+            if crate::tray_drag::moved(cursor(), wparam & 1 != 0 /* MK_LBUTTON */) {
+                return 0;
+            }
             let (x, y) = point(lparam);
             mouse_move(hwnd, x, y);
+            return 0;
+        }
+        WM_CAPTURECHANGED => {
+            crate::tray_drag::cancel();
             return 0;
         }
         WM_MOUSELEAVE => {
@@ -498,6 +514,12 @@ pub unsafe extern "system" fn box_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
         }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
             let (x, y) = point(lparam);
+            // A dragged icon let go: where it lands (its program hears no release).
+            if msg == WM_LBUTTONUP && crate::tray_drag::release(cursor()) {
+                with_open(|o| o.pressed = None);
+                repaint(hwnd);
+                return 0;
+            }
             if let Some(b) = button {
                 release(x, y, b, cursor());
             }
@@ -594,18 +616,22 @@ mod tests {
         });
         let at = POINT { x: 860, y: 700 };
         let heard = || HEARD.with(|h| std::mem::take(&mut *h.borrow_mut()));
-        // A click on the second icon: its number, the press, then the release.
+        // A click on the second icon: its number, the press, then the release, both at the release
+        // (as Windows 7: the press could have become a drag), as `box_proc` lets it go.
         super::press(second.x + 3, second.y + 3, Button::Left, at);
+        assert!(heard().is_empty());
+        assert!(!crate::tray_drag::release(at));
         super::release(second.x + 5, second.y + 5, Button::Left, at);
         assert_eq!(heard(), [(CALLBACK, 2, WM_LBUTTONDOWN as LPARAM), (CALLBACK, 2, WM_LBUTTONUP as LPARAM)]);
         // The right button on the first.
         super::press(first.x, first.y, Button::Right, at);
         super::release(first.x, first.y, Button::Right, at);
         assert_eq!(heard(), [(CALLBACK, 1, WM_RBUTTONDOWN as LPARAM), (CALLBACK, 1, WM_RBUTTONUP as LPARAM)]);
-        // Pressed on the first, let go over the second: the press only.
+        // Pressed on the first, let go over the second: nothing.
         super::press(first.x, first.y, Button::Left, at);
+        assert!(!crate::tray_drag::release(at));
         super::release(second.x, second.y, Button::Left, at);
-        assert_eq!(heard().len(), 1);
+        assert!(heard().is_empty());
         // On the face (the frame's corner): nothing.
         super::press(1, 1, Button::Left, at);
         super::release(1, 1, Button::Left, at);

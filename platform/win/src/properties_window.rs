@@ -10,6 +10,8 @@
 use std::ptr::null;
 use std::time::Instant;
 
+use bevel_core::aero_controls::Glass;
+use bevel_core::fb::Framebuffer;
 use bevel_core::programs::{self, RowKind, Shown};
 use bevel_core::properties::{Page, Part, Properties, PropertiesWindow, Sheet, Values};
 use windows_sys::Win32::UI::Shell::{SHARD_PIDL, SHAddToRecentDocs};
@@ -58,6 +60,13 @@ impl<const OWN: bool> Hosted for SheetHost<OWN> {
     }
     fn activate(part: Part) {
         activate::<OWN>(part);
+    }
+    /// Windows 7's frame: the glass is read again where the window went.
+    fn placement_changed(_hwnd: windows_sys::Win32::Foundation::HWND) {
+        refresh_glass::<OWN>();
+    }
+    fn closing(&mut self, hwnd: windows_sys::Win32::Foundation::HWND) {
+        crate::glass::let_in(hwnd);
     }
     fn timers() -> &'static [(usize, u32)] {
         // Only Bevel95 Settings has the list of programs.
@@ -184,12 +193,61 @@ fn open_sheet<const OWN: bool>() {
     if sheet == Sheet::Taskbar {
         props.documents_empty = start_menu::recent_documents(era).is_empty();
     }
-    let Some(form) = with_app(|app| PropertiesWindow::new(props, &app.fonts())) else {
+    let Some(mut form) = with_app(|app| PropertiesWindow::new(props, &app.fonts())) else {
         return;
     };
-    if kit::open(SheetHost::<OWN> { form, held: 0 }, place::<OWN>).is_some() {
+    form.seven = seven_frame();
+    if kit::open_sheet(SheetHost::<OWN> { form, held: 0 }, place::<OWN>).is_some() {
         log(if OWN { "opened Bevel95 Settings" } else { "opened Taskbar Properties" });
+        refresh_glass::<OWN>();
     }
+}
+
+/// Under the 7 style the sheets wear Windows 7's look (`kit::sheet_look`) and its frame
+/// (`aero_controls::frame`): its glass, one colour until `refresh_glass` reads the screen.
+fn seven_frame() -> Option<Glass> {
+    with_app(|app| {
+        (app.theme.bar_style == bevel_core::theme::BarStyle::Seven)
+            .then(|| Glass { glass: Framebuffer::new(1, 1, app.seven_color.opaque()), at: (0, 0), screen: (1, 1), basic: !app.seven_aero, active: true })
+    })
+    .flatten()
+}
+
+/// Windows 7's frame round an open sheet: the glass behind the window where it is now (with Enable
+/// transparency the screen behind it blurred and coloured, else one colour), at the form's 1x
+/// pixels; under Basic only its round corners show it.
+/// shortcut: read when the window opens and after it moved, not while it is dragged nor when
+/// what is behind it changes. Upgrade by reading the glass at each paint.
+fn refresh_glass<const OWN: bool>() {
+    use bevel_core::fb::Rect;
+    let Some(hwnd) = kit::hwnd::<SheetHost<OWN>>() else { return };
+    if kit::with::<SheetHost<OWN>, _>(|h| h.form.seven.is_some()) != Some(true) {
+        return;
+    }
+    let Some((monitor, color, clear, aero, s)) =
+        with_app(|app| (app.monitor, app.seven_color, app.seven_transparency, app.seven_aero, app.scale))
+    else {
+        return;
+    };
+    let mut r = windows_sys::Win32::Foundation::RECT::default();
+    // SAFETY: our own window and a rectangle that lives through the call.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut r) };
+    let rect = Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top);
+    crate::glass::leave_out(hwnd);
+    let bar = crate::bar::BAR_HWND.load(std::sync::atomic::Ordering::SeqCst) as windows_sys::Win32::Foundation::HWND;
+    let read = crate::glass::bare_glass_at(bar, rect, &monitor, color, clear);
+    let big = read.unwrap_or_else(|| Framebuffer::new(rect.w.max(1), rect.h.max(1), color.opaque()));
+    // The form is drawn at 1x and enlarged: a 1x pixel's glass is the screen's under its corner.
+    let (w, h) = (s.old(rect.w).max(1), s.old(rect.h).max(1));
+    let pixels = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| big.get(s.len(x).min(big.width - 1), s.len(y).min(big.height - 1)));
+    let glass = Framebuffer { width: w, height: h, pixels: pixels.collect() };
+    let at = (s.old(r.left - monitor.left), s.old(r.top - monitor.top));
+    let screen = (s.old(monitor.right - monitor.left), s.old(monitor.bottom - monitor.top));
+    // The frame keeps whether the window is in front (`set_active`) through a new glass.
+    kit::update::<SheetHost<OWN>>(|h| {
+        let active = h.form.seven.as_ref().is_none_or(|g| g.active);
+        h.form.seven = Some(Glass { glass, at, screen, basic: !aero, active });
+    });
 }
 
 /// Where a window goes. Taskbar Properties: as Windows put it, at the left just above the
@@ -256,6 +314,9 @@ pub fn look_changed() {
     crate::notify_window::look_changed();
     follow_bar::<false>();
     follow_bar::<true>();
+    // Windows 7's frame follows Aero, its colour and transparency (no change of look).
+    refresh_glass::<false>();
+    refresh_glass::<true>();
 }
 
 fn follow_bar<const OWN: bool>() {
@@ -290,8 +351,9 @@ fn follow_bar<const OWN: bool>() {
             p.follow_size();
         }
         follow_era(p, era);
+        h.form.seven = seven_frame();
     });
-    kit::retheme::<SheetHost<OWN>>(place::<OWN>);
+    kit::retheme_sheet::<SheetHost<OWN>>(place::<OWN>);
 }
 
 /// Puts a window's own settings into effect; what the other window sets stays as it is in

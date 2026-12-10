@@ -5,8 +5,8 @@
 //! The slots, as Windows 7 shipped (large icons, always combined, no labels): first the pinned
 //! programs (Quick Launch's shortcuts, in their order), a running one framed in its own place;
 //! then every running program that is not pinned, in the order of its first window. A program
-//! whose window is in front gets the lighter frame; a flashing one the lighter frame in the half
-//! of its flashing that shows (the platform alternates at the classic rate: PROVISIONAL).
+//! whose window is in front gets the lighter frame; a flashing one Windows 7's orange and light,
+//! timed from the shell's flash messages (`seven::flash_look`), and a progress its fill.
 //!
 //! When room is short, as Windows 7 does it (brief 116, measured on the owner's own PC): the slots
 //! narrow, sharing the room to the notification area, down to 48 wide; past that the bar pages
@@ -51,6 +51,26 @@ pub fn slots(bar: &Bar) -> Vec<SlotOf> {
     };
     out.sort_by_key(|s| rank(s).unwrap_or(usize::MAX));
     out
+}
+
+/// A running program pinned or unpinned keeps its place, as in Windows 7 (measured 2026-12-10: its
+/// button does not move): its slot's id turns from its program file to its shortcut, or back.
+/// `last` and `now` pair each running program with its slot's id at the last paint and now;
+/// `last_ids` is every slot's id at the last paint, in order. `order` (the order kept,
+/// `Bar::seven_order`'s ids) becomes, if empty, the last order, with the new id in the old one's place.
+pub fn keep_places(order: &mut Vec<String>, last_ids: &[String], last: &[(String, String)], now: &[(String, String)]) {
+    for (program, id) in now {
+        let Some((_, was)) = last.iter().find(|(p, w)| p == program && w != id) else { continue };
+        if now.iter().any(|(_, i)| i == was) || !last_ids.contains(was) {
+            continue;
+        }
+        if order.is_empty() {
+            *order = last_ids.to_vec();
+        }
+        if let Some(i) = order.iter().position(|o| o == was) {
+            order[i] = id.clone();
+        }
+    }
 }
 
 /// Which running program (an index into `programs`, the tasks' program files) each pinned
@@ -107,12 +127,13 @@ fn planned(fonts: &Fonts, width: i32, bar: &Bar) -> (Plan, seven::Layout) {
     let dpi = bar.seven_dpi;
     // (the hidden-icons arrow only while some icon is hidden: brief 125)
     let arrow = !bar.tray_all_shown;
-    let zone = seven::layout_with(dpi, width, 0, bar.tray.len(), space, arrow).zone;
-    let p = plan(dpi, &slots(bar), zone, bar.row);
+    let language = bar.language.as_deref().map_or(0, |text| seven::language_w(dpi, letters(bar), text));
+    let band_end = seven::layout_with(dpi, width, 0, bar.tray.len(), space, arrow, language).language.x;
+    let p = plan(dpi, &slots(bar), band_end, bar.row);
     let mut l = if p.pages.is_some() {
-        seven::layout_paged_with(dpi, width, p.shown.len(), bar.tray.len(), space, arrow)
+        seven::layout_paged_with(dpi, width, p.shown.len(), bar.tray.len(), space, arrow, language)
     } else {
-        seven::layout_with(dpi, width, p.shown.len(), bar.tray.len(), space, arrow)
+        seven::layout_with(dpi, width, p.shown.len(), bar.tray.len(), space, arrow, language)
     };
     l.thick = seven::thick_lines(dpi, bar.seven_thick);
     (p, l)
@@ -170,6 +191,7 @@ pub fn bar_layout(fonts: &Fonts, width: i32, bar: &Bar) -> BarLayout {
         show_desktop: Some(l.show_desktop),
         tray_arrow: l.arrow_shown.then_some(l.arrow_button),
         task_pages,
+        language: (l.language.w > 0).then_some(l.language),
     }
 }
 
@@ -313,7 +335,7 @@ pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
         bar.big_icons.get(t).cloned().flatten().or_else(|| bar.tasks.get(t).and_then(|task| task.icon.as_ref()).map(doubled))
     };
     let kind_of = |t: usize| match bar.tasks.get(t).map(|task| task.state) {
-        Some(TaskState::Active | TaskState::Flashing) => SlotKind::Front,
+        Some(TaskState::Active) => SlotKind::Front,
         _ => SlotKind::Running,
     };
     // A picture the caller draws at the final size is left out here (`Bar::drawn_later`).
@@ -345,7 +367,11 @@ pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
             slot.light = light;
             if let Some(t) = task {
                 slot.windows = bar.task_windows.get(t).copied().unwrap_or(1);
-                slot.flashing = bar.tasks.get(t).is_some_and(|task| task.state == TaskState::Flashing);
+                slot.progress = bar.task_progress.get(t).copied().flatten();
+                slot.flash = bar.task_flash.get(t).copied().flatten().filter(|_| bar.tasks.get(t).is_some_and(|task| task.state != TaskState::Active));
+            }
+            if let SlotOf::Pinned(k, None) = *s {
+                slot.launch = bar.seven_launch.filter(|l| l.0 == k).map_or(0, |l| l.1);
             }
             if later(s) { Slot { icon: None, ..slot } } else { slot }
         })
@@ -382,6 +408,8 @@ pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
         date: bar.date.clone(),
         clock_space: space,
         glass: bar.seven_glass.clone(),
+        language: bar.language.clone().unwrap_or_default(),
+        language_box: press(PointerPart::Language),
     };
     seven::paint(fb, &seven_bar, &l, letters(bar));
     bar_layout(fonts, fb.width, bar)
@@ -390,6 +418,24 @@ pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A running program pinned keeps its place (not among the pinned ones), and unpinned too.
+    #[test]
+    fn pinning_a_running_program_keeps_its_place() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pair = |p: &str, i: &str| (p.to_string(), i.to_string());
+        let mut order = Vec::new();
+        let last = ids(&["ie.lnk", "notepad.exe", "calc.exe"]);
+        keep_places(&mut order, &last, &[pair("notepad.exe", "notepad.exe"), pair("calc.exe", "calc.exe")], &[pair("notepad.exe", "notepad.exe"), pair("calc.exe", "calc.lnk")]);
+        assert_eq!(order, ids(&["ie.lnk", "notepad.exe", "calc.lnk"]));
+        let last = order.clone();
+        keep_places(&mut order, &last, &[pair("calc.exe", "calc.lnk")], &[pair("calc.exe", "calc.exe")]);
+        assert_eq!(order, ids(&["ie.lnk", "notepad.exe", "calc.exe"]));
+        // Nothing changed: the order is left as it is.
+        let mut none = Vec::new();
+        keep_places(&mut none, &last, &[pair("calc.exe", "calc.exe")], &[pair("calc.exe", "calc.exe")]);
+        assert!(none.is_empty());
+    }
     use crate::paint::{Pinned, Task};
 
     fn task(state: TaskState) -> Task {

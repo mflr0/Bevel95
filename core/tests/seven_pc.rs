@@ -114,6 +114,8 @@ fn bar_scene(slots: Vec<Slot>, orb: Orb, arrow: Press, show: Press) -> SevenBar 
         pages: Press::Normal,
         tray_boxes: Vec::new(),
         clock_box: Press::Normal,
+        language: String::new(),
+        language_box: Press::Normal,
         time: String::new(),
         date: String::new(),
         clock_space: 70,

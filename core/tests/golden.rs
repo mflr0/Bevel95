@@ -3307,7 +3307,7 @@ fn seven_box_scene(dpi: bevel_core::seven::Dpi) -> Framebuffer {
     let width = 1024 * dpi.quarters() / 4;
     let letters = dpi.letters(false);
     let space = seven::clock_space_for(letters, "3:45 PM", "11/25/2026");
-    let l = seven::layout_with(dpi, width, 0, 2, space, true);
+    let l = seven::layout_with(dpi, width, 0, 2, space, true, 0);
     let side = dpi.tray_icon();
     let pic = |a: &[&str; 16]| icon(a, 2).downscaled(side);
     let bar = seven::SevenBar {

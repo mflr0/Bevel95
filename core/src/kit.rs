@@ -291,6 +291,11 @@ pub trait Form {
 
     // Its parts.
     fn hit(&self, x: i32, y: i32) -> Option<Self::Part>;
+    /// The rows of its title bar that move the window when dragged (`TITLE_ROWS`; Windows 7's
+    /// taller caption round the 7 style's property sheets).
+    fn title_rows(&self) -> std::ops::Range<i32> {
+        TITLE_ROWS
+    }
     /// Under the XP style, the area inside one part that shows hot under the pointer at (x, y),
     /// for a part that draws several hot areas (a strip of tabs drawn as one part): the host paints
     /// again when it changes as when the part changes (the review of 2026-12-03, C8). None: the
@@ -531,7 +536,7 @@ impl<P: Copy + Eq + Debug> Controller<P> {
             }
             Press::Act(p) => vec![Effect::Activate(p)],
             Press::Done => Vec::new(),
-            Press::Nothing if part.is_none() && TITLE_ROWS.contains(&y) => vec![Effect::MoveWindow],
+            Press::Nothing if part.is_none() && form.title_rows().contains(&y) => vec![Effect::MoveWindow],
             Press::Nothing => Vec::new(),
         }
     }

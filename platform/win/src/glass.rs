@@ -138,6 +138,38 @@ pub fn let_in(hwnd: HWND) {
     refilter();
 }
 
+/// The screen's `r` as it shows, but for the bar and our windows left out (`leave_out`): what
+/// Aero Peek's fade begins from (`peek.rs`). None: it could not be read.
+pub fn screen(r: Rect) -> Option<Framebuffer> {
+    behind(crate::bar::BAR_HWND.load(std::sync::atomic::Ordering::SeqCst) as HWND, r)
+}
+
+/// `screen`, other windows `out` left out too (Aero Peek's desktop: every window it hides), read
+/// by a magnifier made for it: one that has read takes a new list of windows only later (100 ms
+/// later it had, at once it had not: 2026-12-10, Windows 11), so it read them still there.
+pub fn screen_without(r: Rect, out: &[HWND]) -> Option<Framebuffer> {
+    let host = MAGNIFIER.get().host;
+    if host.is_null() || r.w <= 0 || r.h <= 0 {
+        return None;
+    }
+    let bar = crate::bar::BAR_HWND.load(std::sync::atomic::Ordering::SeqCst) as HWND;
+    let mut left_out: Vec<HWND> = std::iter::once(bar).chain(ALSO_OUT.with_borrow(|o| o.clone())).chain(out.iter().copied()).collect();
+    // SAFETY: our own magnifier, made, given its list and read once, then destroyed; `left_out` holds
+    // that many windows; its picture comes back through `shown`, within the call.
+    unsafe {
+        let mag = CreateWindowExW(0, WC_MAGNIFIER, null(), WS_CHILD | WS_VISIBLE, 0, 0, r.w, r.h, host, null_mut(), GetModuleHandleW(null()), null());
+        if mag.is_null() {
+            return None;
+        }
+        let read = MagSetImageScalingCallback(mag, Some(shown)) != 0
+            && MagSetWindowFilterList(mag, MW_FILTERMODE_EXCLUDE, left_out.len() as i32, left_out.as_mut_ptr()) != 0
+            && MagSetWindowSource(mag, RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() }) != 0;
+        DestroyWindow(mag);
+        let fb = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).take();
+        fb.filter(|f| read && f.width == r.w && f.height == r.h)
+    }
+}
+
 /// The screen's `r` without the window `bar`, read through Windows' magnifier. None: the
 /// magnifier could not be made or read (logged).
 fn behind(bar: HWND, r: Rect) -> Option<Framebuffer> {

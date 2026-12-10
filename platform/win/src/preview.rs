@@ -33,7 +33,7 @@ use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, HWND_TOPMOST, IsIconic, KillTimer, MA_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetTimer, SetWindowPos, ShowWindow, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindow, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -78,6 +78,9 @@ struct Open {
     glass: Framebuffer,
     glass_at: Rect,
     slide: Option<Slide>,
+    /// A window of the button closed or opened: where the previews were, the index there of each
+    /// window now (None: new), and when (`preview::regroup`).
+    regroup: Option<(Layout, Vec<Option<usize>>, Instant)>,
     /// The entry under the pointer and whether on its close button; where the left button went
     /// down (held).
     under: Option<(usize, bool)>,
@@ -340,7 +343,7 @@ fn prepare(hwnd: HWND, task: usize, windows: Vec<HWND>) -> Option<Open> {
     // same size each time, so its magnifier stays (`glass::behind`), and both places of a slide.
     let g = layout.geo;
     let tallest = g.above + g.max_h + g.below;
-    let glass_at = Rect::new(screen.x, bar_top - preview::GAP - tallest, screen.w, tallest);
+    let glass_at = Rect::new(screen.x, bar_top - preview::GAP - tallest, screen.w, tallest + preview::sunk(g.dpi, 0));
     let Some(glass) = crate::glass::glass_at(bar, glass_at, &monitor, color, clear) else {
         unregister(&thumbs);
         return None;
@@ -364,6 +367,7 @@ fn prepare(hwnd: HWND, task: usize, windows: Vec<HWND>) -> Option<Open> {
         glass,
         glass_at,
         slide: None,
+        regroup: None,
         under: None,
         held: None,
         on_button: true,
@@ -477,8 +481,13 @@ fn lay(thumbs: &[isize], places: impl Iterator<Item = Rect>, client_only: &[bool
     }
 }
 
-/// The whole window and its thumbnails at the share `alpha`.
+/// The whole window and its thumbnails at the share `alpha`, moved where the fade puts it (the
+/// picture kept: a repaint each step costs frames).
 fn set_alpha(hwnd: HWND, alpha: u8) {
+    if let Some(at) = STATE.with(|s| s.borrow().open.as_ref().map(|o| o.now().0.window)) {
+        // SAFETY: our own window, moved without taking the focus.
+        unsafe { SetWindowPos(hwnd, null_mut(), at.x, at.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+    }
     crate::layered::fade(hwnd, alpha);
     thumbnails(alpha);
 }
@@ -491,9 +500,9 @@ fn fade_step(hwnd: HWND) {
         let ms = o.fade_at.elapsed().as_millis().min(10_000) as u32;
         let alpha = if o.fading_out { preview::fade_out(ms) } else { preview::fade_in(ms) };
         o.alpha = alpha;
-        Some((alpha, if o.fading_out { alpha == 0 } else { alpha == 255 }, o.fading_out))
+        Some((alpha, if o.fading_out { alpha == 0 } else { alpha == 255 }, o.fading_out, o.slide.is_some() || o.regroup.is_some()))
     });
-    let Some((alpha, done, out)) = step else {
+    let Some((alpha, done, out, moving)) = step else {
         // SAFETY: our own window's timer.
         unsafe { KillTimer(hwnd, FADE) };
         return;
@@ -502,7 +511,10 @@ fn fade_step(hwnd: HWND) {
         close();
         return;
     }
-    set_alpha(hwnd, alpha);
+    // While they slide or regroup, the slide's timer paints them.
+    if !moving {
+        set_alpha(hwnd, alpha);
+    }
     if done {
         // SAFETY: our own window's timer.
         unsafe { KillTimer(hwnd, FADE) };
@@ -513,13 +525,19 @@ impl Open {
     /// The previews where they stand now (on their way from another button's while they slide),
     /// and how far they slid (1: not sliding).
     fn now(&self) -> (Layout, f32) {
-        match &self.slide {
-            Some(s) => {
+        let (mut l, p) = match (&self.slide, &self.regroup) {
+            (Some(s), _) => {
                 let p = preview::slid(s.at.elapsed().as_secs_f32() * 1000.0);
                 (preview::between(&s.from, &self.layout, p), p)
             }
-            None => (self.layout.clone(), 1.0),
-        }
+            (None, Some((from, was, at))) => {
+                (preview::regroup(from, &self.layout, was, preview::regrouped(at.elapsed().as_secs_f32() * 1000.0)), 1.0)
+            }
+            (None, None) => (self.layout.clone(), 1.0),
+        };
+        // Below their place while they fade (rising in, sinking out).
+        l.window.y += preview::sunk(l.geo.dpi, self.alpha);
+        (l, p)
     }
 
     /// The pointer as the previews show it: the entry it is on (while the button is held, the one
@@ -564,7 +582,7 @@ fn button(hwnd: HWND, down: bool) {
             return None;
         }
         let held = o.held.take()?;
-        (o.under == Some(held)).then(|| (o.windows[held.0], held.1, o.windows.len()))
+        (o.under == Some(held)).then(|| (o.windows[held.0], held.1))
     });
     // SAFETY: our own window's capture.
     unsafe {
@@ -575,19 +593,13 @@ fn button(hwnd: HWND, down: bool) {
         }
     }
     match act {
-        // The close button: the window is asked to close; its entry goes (the previews with the last).
-        Some((w, true, n)) => {
+        // The close button: the window is asked to close; once it went, the bar's refresh takes
+        // its entry away (`windows_changed`).
+        Some((w, true)) => {
             window_list::window_command(w, WindowCommand::Close);
-            if n <= 1 {
-                close();
-            } else {
-                let task = STATE.with(|s| s.borrow().open.as_ref().map(|o| o.task));
-                if let Some(task) = task {
-                    without(task, w);
-                }
-            }
+            paint(hwnd);
         }
-        Some((w, false, _)) => {
+        Some((w, false)) => {
             close();
             window_list::activate(w);
         }
@@ -595,17 +607,50 @@ fn button(hwnd: HWND, down: bool) {
     }
 }
 
-/// The previews of button `task` again, without window `gone` (asked to close), at once.
-fn without(task: usize, gone: HWND) {
-    let kept: Vec<HWND> =
-        STATE.with(|s| s.borrow().open.as_ref().map(|o| o.windows.iter().copied().filter(|&w| w != gone).collect())).unwrap_or_default();
-    if open(task, kept, false) {
+/// The bar's windows changed: if a window of the shown button closed or opened, the previews take
+/// its windows, closing up or opening out (`preview::regroup`); the last gone, they go at once.
+pub fn windows_changed() {
+    let Some(shown) = STATE.with(|s| s.borrow().open.as_ref().map(|o| o.windows.clone())) else { return };
+    let task = with_app(|app| app.groups.iter().position(|g| g.windows.iter().any(|&id| shown.contains(&(id as HWND))))).flatten();
+    let Some(task) = task else { return close() };
+    let windows = group_windows(task);
+    if windows == shown {
         STATE.with(|s| {
             if let Some(o) = s.borrow_mut().open.as_mut() {
-                o.on_previews = true;
+                o.task = task;
             }
         });
+        return;
     }
+    let hwnd = window();
+    let Some(mut old) = STATE.with(|s| s.borrow_mut().open.take()) else { return };
+    let from = old.now().0;
+    let from = Layout { window: Rect { y: from.window.y - preview::sunk(from.geo.dpi, old.alpha), ..from.window }, ..from };
+    let was = windows.iter().map(|w| old.windows.iter().position(|o| o == w)).collect();
+    unregister(&old.thumbs);
+    if let Some(slide) = old.slide.take() {
+        unregister(&slide.thumbs);
+    }
+    if old.held.is_some() {
+        // SAFETY: our own window's capture.
+        unsafe { ReleaseCapture() };
+    }
+    let Some(mut o) = prepare(hwnd, task, windows) else {
+        // SAFETY: our own window.
+        unsafe { ShowWindow(hwnd, SW_HIDE) };
+        return close();
+    };
+    o.alpha = old.alpha;
+    o.fading_out = old.fading_out;
+    o.fade_at = old.fade_at;
+    o.on_button = old.on_button;
+    o.on_previews = old.on_previews;
+    o.tracking = old.tracking;
+    o.regroup = Some((from, was, Instant::now()));
+    STATE.with(|s| s.borrow_mut().open = Some(o));
+    paint(hwnd);
+    // SAFETY: our own window's timer.
+    unsafe { SetTimer(hwnd, SLIDE, crate::bar::MOTION_MS, None) };
 }
 
 /// The previews' window procedure.
@@ -652,6 +697,14 @@ pub unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
             let ended = STATE.with(|s| {
                 let mut s = s.borrow_mut();
                 let o = s.open.as_mut()?;
+                if o.slide.is_none() {
+                    let over = o.regroup.as_ref().is_none_or(|r| r.2.elapsed().as_secs_f32() * 1000.0 >= preview::REGROUP_MS);
+                    if over {
+                        o.regroup = None;
+                    }
+                    // Over: no slide to end, and the timer goes (as when nothing shows).
+                    return if over { None } else { Some(None) };
+                }
                 let over = o.slide.as_ref().is_some_and(|sl| sl.at.elapsed().as_secs_f32() * 1000.0 >= preview::SLIDE_MS);
                 Some(if over { o.slide.take() } else { None })
             });

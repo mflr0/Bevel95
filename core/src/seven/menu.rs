@@ -234,6 +234,8 @@ pub enum Hot {
     Right(usize),
     ShutDown,
     ShutDownArrow,
+    /// While the menu searches: a result's spot, by its index in `search::Layout::spots`.
+    Result(usize),
 }
 
 /// What the menu holds: everything the platform fills.
@@ -268,6 +270,9 @@ pub struct SevenMenu {
     /// through what the menu is painted on (the caller lays the painting over DWM's glass:
     /// `glass::on_glass`), and the right column's letters as Windows draws letters on glass.
     pub aero: bool,
+    /// The menu searching (`super::search`): the results in one pane across the menu, the text in
+    /// the box; the right column and the user tile gone.
+    pub search: Option<super::search::Search>,
 }
 
 impl Default for SevenMenu {
@@ -289,6 +294,7 @@ impl Default for SevenMenu {
             tile: true,
             thick: false,
             aero: false,
+            search: None,
         }
     }
 }
@@ -540,18 +546,18 @@ pub fn trimmed(right: &[RightEntry], r: usize) -> Vec<RightEntry> {
 /// A picture as stored in bevel-art: its width, one state's height and its bytes (premultiplied
 /// for the theme's and explorer.exe's, straight and opaque for the cuts).
 #[derive(Clone, Copy)]
-struct Pic {
-    w: i32,
-    h: i32,
+pub(super) struct Pic {
+    pub(super) w: i32,
+    pub(super) h: i32,
     bytes: crate::art::Pic,
 }
 
 impl Pic {
-    const fn new(w: i32, h: i32, bytes: crate::art::Pic) -> Pic {
+    pub(super) const fn new(w: i32, h: i32, bytes: crate::art::Pic) -> Pic {
         Pic { w, h, bytes }
     }
 
-    fn px(&self, x: i32, y: i32) -> u32 {
+    pub(super) fn px(&self, x: i32, y: i32) -> u32 {
         px(&self.bytes, self.w, x, y)
     }
 }
@@ -559,7 +565,7 @@ impl Pic {
 const LEFT: Pic = Pic::new(20, 342, crate::art::pic_exactly::<{ 20 * 342 * 4 }>("seven/menu-left-pm", Look::Win7));
 const RIGHT: Pic = Pic::new(9, 373, crate::art::pic_exactly::<{ 9 * 373 * 4 }>("seven/menu-right-pm", Look::Win7));
 const ALL: Pic = Pic::new(12, 31, crate::art::pic_exactly::<{ 12 * 31 * 4 }>("seven/menu-all-programs-771-pm", Look::Win7));
-const BAND: Pic = Pic::new(44, 54, crate::art::pic_exactly::<{ 44 * 54 * 4 }>("seven/menu-band-783-pm", Look::Win7));
+pub(super) const BAND: Pic = Pic::new(44, 54, crate::art::pic_exactly::<{ 44 * 54 * 4 }>("seven/menu-band-783-pm", Look::Win7));
 const BAND_RIGHT: Pic = Pic::new(3, 54, crate::art::pic_exactly::<{ 3 * 54 * 4 }>("seven/menu-band-right-769-pm", Look::Win7));
 const LINE: Pic = Pic::new(232, 1, crate::art::pic_exactly::<{ 232 * 4 }>("seven/menu-line-766-pm", Look::Win7));
 const SEPARATOR: Pic = Pic::new(133, 2, crate::art::pic_exactly::<{ 133 * 2 * 4 }>("seven/menu-separator-762-pm", Look::Win7));
@@ -567,14 +573,14 @@ const SEPARATOR: Pic = Pic::new(133, 2, crate::art::pic_exactly::<{ 133 * 2 * 4 
 const AERO_LEFT: Pic = Pic::new(20, 342, crate::art::pic_exactly::<{ 20 * 342 * 4 }>("seven/menu-left-811-pm", Look::Win7));
 const AERO_RIGHT: Pic = Pic::new(9, 373, crate::art::pic_exactly::<{ 9 * 373 * 4 }>("seven/menu-right-808-pm", Look::Win7));
 const AERO_ALL: Pic = Pic::new(12, 31, crate::art::pic_exactly::<{ 12 * 31 * 4 }>("seven/menu-all-programs-806-pm", Look::Win7));
-const AERO_BAND: Pic = Pic::new(44, 54, crate::art::pic_exactly::<{ 44 * 54 * 4 }>("seven/menu-band-813-pm", Look::Win7));
+pub(super) const AERO_BAND: Pic = Pic::new(44, 54, crate::art::pic_exactly::<{ 44 * 54 * 4 }>("seven/menu-band-813-pm", Look::Win7));
 const AERO_BAND_RIGHT: Pic = Pic::new(3, 54, crate::art::pic_exactly::<{ 3 * 54 * 4 }>("seven/menu-band-right-804-pm", Look::Win7));
 const AERO_LINE: Pic = Pic::new(232, 1, crate::art::pic_exactly::<{ 232 * 4 }>("seven/menu-line-816-pm", Look::Win7));
 const AERO_SEPARATOR: Pic = Pic::new(133, 2, crate::art::pic_exactly::<{ 133 * 2 * 4 }>("seven/menu-separator-810-pm", Look::Win7));
 const ROW_HOT: Pic = Pic::new(7, 74, crate::art::pic_exactly::<{ 7 * 296 * 4 }>("seven/menu-row-hot-795-pm", Look::Win7));
 const ALL_HOT: Pic = Pic::new(5, 23, crate::art::pic_exactly::<{ 5 * 115 * 4 }>("seven/menu-all-programs-hot-756-pm", Look::Win7));
 const RIGHT_HOT: Pic = Pic::new(73, 30, crate::art::pic_exactly::<{ 73 * 30 * 4 }>("seven/menu-right-hot-pm", Look::Win7));
-const SHUT: Pic = Pic::new(24, 24, crate::art::pic_exactly::<{ 24 * 72 * 4 }>("seven/menu-shutdown-787-pm", Look::Win7));
+pub(super) const SHUT: Pic = Pic::new(24, 24, crate::art::pic_exactly::<{ 24 * 72 * 4 }>("seven/menu-shutdown-787-pm", Look::Win7));
 const SHUT_ARROW: Pic = Pic::new(23, 24, crate::art::pic_exactly::<{ 23 * 72 * 4 }>("seven/menu-shutdown-arrow-767-pm", Look::Win7));
 const GLYPHS: [Pic; 3] = [
     Pic::new(6, 9, crate::art::pic_exactly::<{ 6 * 27 * 4 }>("seven/menu-shutdown-glyph-96-pm", Look::Win7)),
@@ -610,7 +616,7 @@ const BACK_ARROWS: [Pic; 3] = [
     Pic::new(23, 23, crate::art::pic_exactly::<{ 23 * 23 * 4 }>("seven/menu-back-arrow-120-pm", Look::Win7)),
     Pic::new(29, 29, crate::art::pic_exactly::<{ 29 * 29 * 4 }>("seven/menu-back-arrow-144-pm", Look::Win7)),
 ];
-const LIST_HOT: Pic = Pic::new(7, 74, crate::art::pic_exactly::<{ 7 * 74 * 4 }>("seven/menu-list-hot-603-pm", Look::Win7));
+pub(super) const LIST_HOT: Pic = Pic::new(7, 74, crate::art::pic_exactly::<{ 7 * 74 * 4 }>("seven/menu-list-hot-603-pm", Look::Win7));
 const SCROLL_TRACK: Pic = Pic::new(14, 1, crate::art::pic_exactly::<{ 14 * 5 * 4 }>("seven/scroll-track-728-pm", Look::Win7));
 const SCROLL_BUTTON: Pic = Pic::new(17, 17, crate::art::pic_exactly::<{ 17 * 340 * 4 }>("seven/scroll-button-717-pm", Look::Win7));
 const SCROLL_THUMB: Pic = Pic::new(17, 22, crate::art::pic_exactly::<{ 17 * 110 * 4 }>("seven/scroll-thumb-733-pm", Look::Win7));
@@ -706,7 +712,7 @@ fn at_size_thick(fb: &mut Framebuffer, pic: Pic, x: i32, y: i32, t: i32) {
 
 /// Lays state `state` of `pic` as a nine-grid (margins left, right, top, bottom, drawn `t` times
 /// as wide) over `r` of `fb`.
-fn nine(fb: &mut Framebuffer, pic: Pic, state: i32, r: Rect, m: (i32, i32, i32, i32), t: i32) {
+pub(super) fn nine(fb: &mut Framebuffer, pic: Pic, state: i32, r: Rect, m: (i32, i32, i32, i32), t: i32) {
     for y in 0..r.h {
         let sy = state * pic.h + row_t(y, r.h, pic.h, m.2, m.3, t);
         for x in 0..r.w {
@@ -721,8 +727,19 @@ pub(super) fn hot_row(fb: &mut Framebuffer, r: Rect) {
     nine(fb, ROW_HOT, 2, r, (3, 3, 3, 3), 1);
 }
 
+/// A box lit as a program row (795, state `state`) over `r`, from its column `from`: a Jump List's
+/// place lights its name and its pin in two boxes that share a column.
+pub(super) fn hot_box(fb: &mut Framebuffer, r: Rect, state: i32, from: i32) {
+    for y in 0..r.h {
+        let sy = state * ROW_HOT.h + row_t(y, r.h, ROW_HOT.h, 3, 3, 1);
+        for x in from..r.w {
+            fb.over_premultiplied(r.x + x, r.y + y, ROW_HOT.px(col_t(x, r.w, ROW_HOT.w, 3, 3, 1), sy));
+        }
+    }
+}
+
 /// Lays state `state` of `pic` at its own size with its top left at (x, y).
-fn at_size(fb: &mut Framebuffer, pic: Pic, state: i32, x: i32, y: i32) {
+pub(super) fn at_size(fb: &mut Framebuffer, pic: Pic, state: i32, x: i32, y: i32) {
     for sy in 0..pic.h {
         for sx in 0..pic.w {
             fb.over_premultiplied(x + sx, y + sy, pic.px(sx, state * pic.h + sy));
@@ -816,7 +833,7 @@ pub fn part_at(g: &Geo, x: i32, y: i32, h: i32) -> u32 {
 }
 
 /// The row in a font's cell where capital letters start, and how tall they are.
-fn capitals(font: &Font) -> (i32, i32) {
+pub(super) fn capitals(font: &Font) -> (i32, i32) {
     let g = font.glyph('H');
     let rows: Vec<i32> = (0..font.height).filter(|&row| (0..g.ink_w).any(|c| g.ink[(row * g.ink_w + c) as usize])).collect();
     (rows.first().copied().unwrap_or(0), rows.len() as i32)
@@ -950,6 +967,9 @@ pub fn paint(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
     let (font, italic) = (menu.dpi.letters(false), menu.dpi.letters(true));
     let g = &l.geo;
     let h = menu.height + g.top;
+    if let Some(search) = &menu.search {
+        return paint_searching(fb, menu, search, l);
+    }
     for y in 0..h {
         for x in 0..g.width {
             fb.over_premultiplied(x, y, part_at(g, x, y, h));
@@ -1027,8 +1047,45 @@ pub fn paint(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
     for (name, r) in names.zip(&l.entry_rows) {
         on_right(fb, font, Line::Entry, q, g.left_w + 15, *r, name, RIGHT_TEXT);
     }
-    // The Shut down button in its state: normal, under the pointer (also while its arrow is),
-    // pressed; its arrow part likewise.
+    paint_shut_down(fb, menu, l);
+}
+
+/// The menu searching (`super::search`, measured 2026-12-10 on the Windows 7 VM): the one pane and
+/// the band across the menu, the results, the search box with the text, its caret and the clear
+/// button, and Shut down.
+fn paint_searching(fb: &mut Framebuffer, menu: &SevenMenu, search: &super::search::Search, l: &MenuLayout) {
+    use super::search as ss;
+    let g = &l.geo;
+    let h = menu.height + g.top;
+    for y in 0..h {
+        for x in 0..g.width {
+            fb.over_premultiplied(x, y, ss::part_at(g, x, y, h));
+        }
+    }
+    let results = ss::layout(g, h, search);
+    let hot = match menu.hot {
+        Some(Hot::Result(i)) => Some(i),
+        _ => None,
+    };
+    ss::paint(fb, g, search, &results, hot);
+    paint_search_box(fb, g, l.search_box, if menu.pressed { 0 } else { 3 });
+    // The text's capitals on the hint's row (`line_in`, Line::Hint).
+    let (font, italic) = (menu.dpi.letters(false), menu.dpi.letters(true));
+    let (_, dy) = shift(Line::Hint, g.dpi.quarters());
+    let ((it_top, it_cap), (top, _)) = (capitals(italic), capitals(font));
+    let r = l.search_box;
+    let base_y = r.y + dy + (r.h - it_cap - 1) / 2 - it_top + it_top - top;
+    ss::paint_box(fb, g, r, base_y, &search.text, &results);
+    paint_shut_down(fb, menu, l);
+}
+
+/// The Shut down button in its state: normal, under the pointer (also while its arrow is),
+/// pressed; its arrow part likewise; its glyph and its name.
+fn paint_shut_down(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
+    let g = &l.geo;
+    let font = menu.dpi.letters(false);
+    let q = g.dpi.quarters();
+    let on_right = if g.aero { line_on_glass } else { line_in };
     let (button, arrow_state) = match menu.hot {
         Some(Hot::ShutDown) if menu.pressed => (2, 2),
         Some(Hot::ShutDown) => (1, 1),

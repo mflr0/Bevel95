@@ -26,7 +26,7 @@
 
 use super::Dpi;
 use crate::art::{Look, Pic};
-use crate::fb::Framebuffer;
+use crate::fb::{Framebuffer, Rect};
 
 /// The shadow's reach past the window: left, top, right, bottom (the same at every DPI).
 pub const SHADOW: [i32; 4] = [13, 12, 17, 19];
@@ -97,6 +97,14 @@ fn grid(v: i32, margin: i32, n: i32) -> i32 {
 #[allow(clippy::too_many_arguments)]
 pub fn paint(fb: &mut Framebuffer, dpi: Dpi, x: i32, y: i32, w: i32, h: i32, glass: &Framebuffer, at: (i32, i32), screen: (i32, i32)) {
     let b = border(dpi);
+    paint_around(fb, dpi, x, y, w, h, Rect::new(b, b, w - 2 * b, h - 2 * b), glass, at, screen);
+}
+
+/// `paint` round a client of its own (`client`, from the window's corner) rather than the inside of
+/// the frame: a window with a caption, the caption glass too (the 7 style's property sheets).
+#[allow(clippy::too_many_arguments)]
+pub fn paint_around(fb: &mut Framebuffer, dpi: Dpi, x: i32, y: i32, w: i32, h: i32, client: Rect, glass: &Framebuffer, at: (i32, i32), screen: (i32, i32)) {
+    let b = border(dpi);
     let frame = FRAMES[(dpi.quarters() - 4).clamp(0, 4) as usize].bytes();
     let glow = GLOW.bytes();
     let reflection = super::glass::window_reflection(at.0 as f32 + w as f32 / 2.0, 0.9, screen.0, screen.1);
@@ -108,10 +116,17 @@ pub fn paint(fb: &mut Framebuffer, dpi: Dpi, x: i32, y: i32, w: i32, h: i32, gla
         let band = band(v, h, b);
         for u in -left..w + right {
             let inside = (0..w).contains(&u) && (0..h).contains(&v);
-            if inside && u.min(v).min(w - 1 - u).min(h - 1 - v) >= b {
+            if inside && client.contains(u, v) {
                 continue;
             }
-            let i = 4 * (grid(v, top, h) * GRID_W + grid(u, left, w)) as usize;
+            // A window's caption (round a client lower than the border; Windows 7's Taskbar and
+            // Start Menu Properties, matched exactly on the VM): from the top's inner lines down to
+            // the client's, glass as the frame's side is below its corner, with the sides' glow and
+            // the reflection; the top's two inner lines then run just above the client.
+            let caption = inside && client.y > b && v >= b - 2 && v < client.y - 2 && (b - 2..w - b + 2).contains(&u);
+            let lines = inside && client.y > b && v >= client.y - 2 && v < client.y;
+            let (gu, gv) = if caption { (b / 2, b + 2) } else if lines { (u, v - client.y + b) } else { (u, v) };
+            let i = 4 * (grid(gv, top, h) * GRID_W + grid(gu, left, w)) as usize;
             let (beta, gamma, add, flag) =
                 (f32::from(frame[i]) / 255.0, f32::from(frame[i + 1]) / 255.0, f32::from(frame[i + 2]), frame[i + 3]);
             let bg = fb.get(x + u, y + v);
@@ -124,7 +139,7 @@ pub fn paint(fb: &mut Framebuffer, dpi: Dpi, x: i32, y: i32, w: i32, h: i32, gla
             };
             let colour = if inside {
                 let g = glass.get(u, v);
-                let (grey, alpha) = if flag & 128 != 0 { reflection(at.0 + u, at.1 + v) } else { (0.0, 0.0) };
+                let (grey, alpha) = if flag & 128 != 0 || caption { reflection(at.0 + u, at.1 + v) } else { (0.0, 0.0) };
                 let lit = |shift: u32| f32::from(((g >> shift) & 255) as u8) * (1.0 - alpha) + grey;
                 let side = if 2 * u < w { glow_at(u, v) } else { glow_at(w - 1 - u, v) };
                 let white = f32::from(flag & 127) / 127.0 * (1.0 - (1.0 - side) * (1.0 - band));

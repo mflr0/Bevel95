@@ -29,13 +29,23 @@
 //!   and when selected); the selected one opens under it "Connect automatically" and the Connect
 //!   (or Disconnect) button. Its places follow van.dll's markup in rp (`rp`: MulDiv(n, dpi, 96))
 //!   and the sizes of the pictures Windows 7 drew; the pictures were drawn by the VM itself.
+//! - **Folding**: a click on the adapter's entry (van.dll's VanUiAdapterTileButton, the whole
+//!   line; its expando is not a button of its own) folds its networks away and shows the collapsed
+//!   expando (LISTVIEW 8; expanded, 9), a second unfolds them; under the pointer the line wears the
+//!   list's hot highlight and the expando its hot state, pressed the selected-hot one and its
+//!   pressed state (van.dll's AeroStyle). Folded for as long as the flyout stays open.
+//! - **The radio off** (a deliberate addition: Windows 7 left a radio-off adapter out of the list
+//!   and offered "Turn on wireless capability" only from Network Diagnostics, WLanHC.dll 1009 and
+//!   1608, which Windows 11 has not): the adapter's entry, then "Wireless capability is turned off"
+//!   and the repair's words as a link that turns the radio on.
 //! - **Not connected**: "Not connected" for the header, and under it whether connections are
 //!   available (van.dll.mui 2005, 2002, 2001).
 //!
 //! PROVISIONAL: the rows' pitch with two networks or more (from van.dll's layout, not seen), the
 //! pictures of the kinds the VM did not show (work, public, domain). The whole Wi-Fi list: the VM
 //! has no Wi-Fi adapter, so it is van.dll's markup and the theme's pictures put together, never seen
-//! whole; the not-connected lines' places (the connected ones' are used) and their picture (left out).
+//! whole; the radio-off lines' places, and the folding's states (the tile's hot and pressed looks
+//! given to the expando too); the not-connected lines' places (the connected ones' are used) and their picture (left out).
 
 use super::{Dpi, Press, flyout, overflow};
 use crate::art::{Look, Pic};
@@ -73,6 +83,9 @@ const CONNECTED: &str = "Connected";
 const AUTO: &str = "Connect automatically";
 const CONNECT: &str = "Connect";
 const DISCONNECT: &str = "Disconnect";
+/// The radio off: Network Diagnostics' problem and repair (WLanHC.dll.mui 1009, 1608).
+const TURNED_OFF: &str = "Wireless capability is turned off";
+pub const TURN_ON: &str = "Turn on wireless capability";
 /// The adapter's line (gtc(CONTROLPANEL, 17, 0)) and name (gtc(Flyout, 2, 0)) colours.
 const ADAPTER_LINE: u32 = 0xFFCC_CCCC;
 const ADAPTER_INK: u32 = 0xFF57_5757;
@@ -106,12 +119,25 @@ const ITEM: [Pic; 3] = [
     crate::art::pic_exactly::<{ 7 * 74 * 4 }>("seven/wifi-item-3", Look::Win7),
     crate::art::pic_exactly::<{ 7 * 74 * 4 }>("seven/wifi-item-6", Look::Win7),
 ];
-/// The expando button expanded (LISTVIEW 9, normal), 15, 19 and 23 pixels.
-const EXPANDO_PIC: [Pic; 3] = [
-    crate::art::pic_exactly::<{ 15 * 15 * 4 }>("seven/wifi-expando-15", Look::Win7),
-    crate::art::pic_exactly::<{ 19 * 19 * 4 }>("seven/wifi-expando-19", Look::Win7),
-    crate::art::pic_exactly::<{ 23 * 23 * 4 }>("seven/wifi-expando-23", Look::Win7),
-];
+/// The expando button, 15, 19 and 23 pixels: collapsed (LISTVIEW 8) and expanded (9), each normal,
+/// hot, pressed.
+macro_rules! expandos {
+    ($px:literal) => {
+        [
+            [
+                crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-expando-8-1-", $px), Look::Win7),
+                crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-expando-8-2-", $px), Look::Win7),
+                crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-expando-8-3-", $px), Look::Win7),
+            ],
+            [
+                crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-expando-", $px), Look::Win7),
+                crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-expando-9-2-", $px), Look::Win7),
+                crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-expando-9-3-", $px), Look::Win7),
+            ],
+        ]
+    };
+}
+const EXPANDO_PIC: [[[Pic; 3]; 2]; 3] = [expandos!(15), expandos!(19), expandos!(23)];
 /// The check box (Button 3: unchecked normal, hot, pressed, checked normal, hot, pressed), 13, 16
 /// and 20 pixels.
 macro_rules! checks {
@@ -231,6 +257,18 @@ pub enum Part {
     Wifi(usize),
     AutoConnect,
     Connect,
+    /// The adapter's entry (folds and unfolds its networks), the radio-off link.
+    Adapter,
+    TurnOn,
+}
+
+/// The Wi-Fi list to lay out: the networks in range, the selected one, folded away, the radio off.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WifiList<'a> {
+    pub networks: &'a [InRange],
+    pub selected: Option<usize>,
+    pub folded: bool,
+    pub radio_off: bool,
 }
 
 /// The Wi-Fi list's places: its adapter's entry's top, how many of its networks show (as many as
@@ -242,6 +280,10 @@ pub struct WifiLayout {
     pub selected: Option<usize>,
     pub auto: Rect,
     pub button: Rect,
+    /// The adapter's entry (below its line), folded, and the radio-off link's words.
+    pub header: Rect,
+    pub folded: bool,
+    pub turn_on: Option<Rect>,
 }
 
 /// Where everything of the flyout goes, from its window's top-left corner.
@@ -289,16 +331,18 @@ fn wifi_heights(dpi: Dpi) -> (i32, i32, i32) {
 /// The flyout at `dpi` for `rows` networks (at least one row's room, as Windows 7 keeps), with the
 /// Wi-Fi list `wifi` (its networks and the selected one) as far as the face stays within `room`
 /// pixels high, inside a frame of `edge` pixels each side.
-pub fn layout(dpi: Dpi, edge: i32, rows: usize, wifi: Option<(&[InRange], Option<usize>)>, room: i32) -> NetworkLayout {
+pub fn layout(dpi: Dpi, edge: i32, rows: usize, wifi: Option<WifiList>, room: i32) -> NetworkLayout {
     let i = col(dpi);
     let q = dpi.quarters();
     let list = PITCH[i] * rows.max(1) as i32;
     let font = dpi.letters(false);
     // shortcut: networks past the room are left out (Windows 7 scrolls them); upgrade with a scroll bar.
     let (entry, row, opened) = wifi_heights(dpi);
-    let wifi = wifi.filter(|(n, _)| !n.is_empty()).map(|(networks, selected)| {
+    let off_h = 2 * font.height + 2 * rp(i, 8) + rp(i, 4);
+    let wifi = wifi.filter(|w| !w.networks.is_empty() || w.radio_off).map(|w| {
+        let (networks, selected) = (w.networks, w.selected.filter(|_| !w.folded));
         let fixed = LIST_TOP[i] + list + BAND_H[i] + entry;
-        let mut shown = networks.len();
+        let mut shown = if w.folded { 0 } else { networks.len() };
         let height = |shown: usize| fixed + row * shown as i32 + if selected.is_some_and(|s| s < shown) { opened } else { 0 };
         while shown > 1 && height(shown) > room {
             shown -= 1;
@@ -310,15 +354,23 @@ pub fn layout(dpi: Dpi, edge: i32, rows: usize, wifi: Option<(&[InRange], Option
         let bw = font.measure(label) + 2 * rp(i, 8) + 2 * rp(i, 4);
         let ch = CHECK[i].max(font.height);
         let auto_x = edge + rp(i, 8) + rp(i, 1);
+        let name_x = edge + rp(i, 8) + rp(i, 3);
+        let turn_on = (w.radio_off && !w.folded)
+            .then(|| Rect::new(name_x, top + entry + rp(i, 8) + font.height + rp(i, 4), font.measure(TURN_ON), font.height));
         WifiLayout {
             top,
             shown,
             selected,
             auto: Rect::new(auto_x, block + rp(i, 3), CHECK[i] + rp(i, 3) + font.measure(AUTO), ch),
             button: Rect::new(edge + FACE_W[i] - rp(i, 10) - bw, block, bw, font.height + 2 * rp(i, 4)),
+            header: Rect::new(edge, top + rp(i, 1), FACE_W[i], entry - rp(i, 1)),
+            folded: w.folded,
+            turn_on,
         }
     });
-    let wifi_h = wifi.map_or(0, |w| entry + row * w.shown as i32 + if w.selected.is_some() { opened } else { 0 });
+    let wifi_h = wifi.map_or(0, |w| {
+        entry + row * w.shown as i32 + if w.selected.is_some() { opened } else { 0 } + if w.turn_on.is_some() { off_h } else { 0 }
+    });
     let face_h = LIST_TOP[i] + list + wifi_h + BAND_H[i];
     let band = Rect::new(edge, edge + LIST_TOP[i] + list + wifi_h, FACE_W[i], BAND_H[i]);
     let (dx, dy) = overflow::ink_offset(font, LINK);
@@ -398,6 +450,12 @@ pub fn part_at(l: &NetworkLayout, x: i32, y: i32) -> Option<Part> {
         return Some(Part::Link);
     }
     let w = l.wifi?;
+    if w.header.contains(x, y) {
+        return Some(Part::Adapter);
+    }
+    if w.turn_on.is_some_and(|r| r.contains(x, y)) {
+        return Some(Part::TurnOn);
+    }
     if w.selected.is_some() && w.button.contains(x, y) {
         return Some(Part::Connect);
     }
@@ -419,6 +477,9 @@ pub struct State {
     pub auto: bool,
     pub auto_press: Press,
     pub button: Press,
+    /// The adapter's entry's look (the pointer on it, held), the radio-off link underlined.
+    pub adapter: Press,
+    pub turn_on_hot: bool,
 }
 
 /// A pixel of a straight-alpha picture `w` wide.
@@ -504,14 +565,25 @@ fn paint_wifi(fb: &mut Framebuffer, l: &NetworkLayout, w: &WifiLayout, wifi: &[I
     let font = l.dpi.letters(false);
     let bold = crate::text::segoe_bold(l.dpi.segoe_px());
     let size = |px: i32| match px { 13 | 15 | 24 => 0, 16 | 19 | 32 => 1, _ => 2 };
-    // The adapter's entry: its line, its name, the expando button (expanded: the list shows).
+    // The adapter's entry: its line, its highlight, its name, the expando button.
     fb.fill(Rect::new(e, w.top, face_w, rp(i, 1)), ADAPTER_LINE);
     let tile = w.top + rp(i, 1);
+    let press = match s.adapter { Press::Normal => 0, Press::Hot => 1, Press::Pressed => 2 };
+    if press > 0 {
+        draw_stretched(fb, ITEM[if press == 1 { 0 } else { 2 }].bytes(), (7, 74), w.header);
+    }
     let expando_x = e + face_w - rp(i, 8) - EXPANDO[i];
     let name_x = e + rp(i, 8) + rp(i, 3);
     font.draw(fb, name_x, tile + rp(i, 8), &ellipsized(font, ADAPTER, expando_x - name_x), ADAPTER_INK);
-    let expando = crate::luna::icon_of(EXPANDO_PIC[size(EXPANDO[i])].bytes(), EXPANDO[i]);
+    let expando = crate::luna::icon_of(EXPANDO_PIC[size(EXPANDO[i])][usize::from(!w.folded)][press].bytes(), EXPANDO[i]);
     fb.draw_icon(&expando, expando_x, tile + rp(i, 8) + (font.height.max(EXPANDO[i]) - EXPANDO[i]) / 2);
+    if let Some(r) = w.turn_on {
+        font.draw(fb, r.x, r.y - font.height - rp(i, 4), TURNED_OFF, INK);
+        font.draw(fb, r.x, r.y, TURN_ON, overflow::LINK);
+        if s.turn_on_hot {
+            fb.fill(Rect::new(r.x, r.y + font.height - 1, r.w, 1), overflow::LINK);
+        }
+    }
     let line = (rp(i, 4) + font.height).max(SIGNAL[i]);
     let content = rp(i, 24).max(line);
     for (k, n) in wifi.iter().enumerate().take(w.shown) {
@@ -596,7 +668,7 @@ mod tests {
             let l = layout(dpi, e, 1, None, i32::MAX);
             assert_eq!((l.width - 2 * e, l.height - 2 * e, l.band.y - e), (w, h, band), "{dpi:?}");
             assert_eq!(layout(dpi, e, 0, None, i32::MAX).height, l.height, "no network: one row's room");
-            assert_eq!(layout(dpi, e, 1, Some((&[], None)), i32::MAX), l, "no Wi-Fi network: no list");
+            assert_eq!(layout(dpi, e, 1, Some(WifiList::default()), i32::MAX), l, "no Wi-Fi network: no list");
         }
         let l = layout(Dpi::P100, 0, 2, None, i32::MAX);
         assert_eq!(l.band.y, 73 + 48);
@@ -608,6 +680,10 @@ mod tests {
 
     fn net(name: &str, connected: bool) -> InRange {
         InRange { name: name.into(), bars: 3, secured: true, connected }
+    }
+
+    fn list(networks: &[InRange], selected: Option<usize>) -> Option<WifiList<'_>> {
+        Some(WifiList { networks, selected, ..WifiList::default() })
     }
 
     /// The Wi-Fi list's heights from van.dll's markup (the capture agent's table): the adapter's
@@ -622,25 +698,48 @@ mod tests {
         let three = [net("A", true), net("B", false), net("C", false)];
         for (k, dpi) in DPIS.into_iter().enumerate() {
             let base = layout(dpi, 0, 1, None, i32::MAX).height;
-            assert_eq!(layout(dpi, 0, 1, Some((&three[..1], None)), i32::MAX).height, base + entries[k] + rows[k], "{dpi:?}: one");
-            let l = layout(dpi, 0, 1, Some((&three, None)), i32::MAX);
+            assert_eq!(layout(dpi, 0, 1, list(&three[..1], None), i32::MAX).height, base + entries[k] + rows[k], "{dpi:?}: one");
+            let l = layout(dpi, 0, 1, list(&three, None), i32::MAX);
             assert_eq!(l.height, base + entries[k] + 3 * rows[k], "{dpi:?}: three");
-            let l = layout(dpi, 0, 1, Some((&three, Some(1))), i32::MAX);
+            let l = layout(dpi, 0, 1, list(&three, Some(1)), i32::MAX);
             assert_eq!(l.height, base + entries[k] + 2 * rows[k] + opened[k], "{dpi:?}: one opened");
             let w = l.wifi.unwrap();
             assert_eq!((w.button.w, w.button.h), buttons[k], "{dpi:?}: Connect");
             assert_eq!(wifi_row(&l, &w, 2).y, wifi_row(&l, &w, 1).y + opened[k], "{dpi:?}: under the opened one");
         }
-        let l = layout(Dpi::P100, 0, 1, Some((&three, Some(1))), i32::MAX);
+        let l = layout(Dpi::P100, 0, 1, list(&three, Some(1)), i32::MAX);
         let w = l.wifi.unwrap();
         assert_eq!(part_at(&l, w.button.x + 2, w.button.y + 2), Some(Part::Connect));
         assert_eq!(part_at(&l, w.auto.x + 2, w.auto.y + 2), Some(Part::AutoConnect));
         assert_eq!(part_at(&l, 5, wifi_row(&l, &w, 2).y + 5), Some(Part::Wifi(2)));
-        assert_eq!(part_at(&l, 5, w.top + 5), None, "the adapter's entry");
+        assert_eq!(part_at(&l, 5, w.top + 5), Some(Part::Adapter), "the adapter's entry");
         // The room: as many networks as fit, the opened one dropped with its row.
-        let room = layout(Dpi::P100, 0, 1, Some((&three[..2], None)), i32::MAX).height;
-        assert_eq!(layout(Dpi::P100, 0, 1, Some((&three, None)), room).wifi.unwrap().shown, 2);
-        assert_eq!(layout(Dpi::P100, 0, 1, Some((&three, Some(2))), room).wifi.unwrap().selected, None);
+        let room = layout(Dpi::P100, 0, 1, list(&three[..2], None), i32::MAX).height;
+        assert_eq!(layout(Dpi::P100, 0, 1, list(&three, None), room).wifi.unwrap().shown, 2);
+        assert_eq!(layout(Dpi::P100, 0, 1, list(&three, Some(2)), room).wifi.unwrap().selected, None);
+    }
+
+    /// Folded, only the adapter's entry stays (the selection put away); the radio off, the entry
+    /// and two lines, the second a link; folding hides them too.
+    #[test]
+    fn the_adapter_folds_its_list_away() {
+        let three = [net("A", true), net("B", false), net("C", false)];
+        let entries = [32, 41, 51, 60, 66];
+        for (k, dpi) in DPIS.into_iter().enumerate() {
+            let base = layout(dpi, 0, 1, None, i32::MAX).height;
+            let folded = WifiList { networks: &three, selected: Some(1), folded: true, radio_off: false };
+            let l = layout(dpi, 0, 1, Some(folded), i32::MAX);
+            let w = l.wifi.unwrap();
+            assert_eq!((l.height, w.shown, w.selected, w.folded), (base + entries[k], 0, None, true), "{dpi:?}");
+            assert_eq!(part_at(&l, 5, w.header.y + 2), Some(Part::Adapter));
+            let off = WifiList { radio_off: true, ..WifiList::default() };
+            let l = layout(dpi, 0, 1, Some(off), i32::MAX);
+            let t = dpi.letters(false).height;
+            let r = l.wifi.unwrap().turn_on.unwrap();
+            assert_eq!(l.height, base + entries[k] + 2 * t + 2 * rp(k, 8) + rp(k, 4), "{dpi:?}: radio off");
+            assert_eq!(part_at(&l, r.x + 2, r.y + 2), Some(Part::TurnOn));
+            assert_eq!(layout(dpi, 0, 1, Some(WifiList { folded: true, ..off }), i32::MAX).height, base + entries[k]);
+        }
     }
 
     /// WlanMM.dll's bars: none at 0, then 1..=19 one, 20..=39 two, ..., 80..=100 five.
