@@ -21,7 +21,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use crate::log::log_win32;
+use crate::log::{log, log_win32};
 use crate::util::wide;
 
 /// A picture of a window opening (over `real`, unseen till it is done) or closing (`real` null).
@@ -30,7 +30,10 @@ struct Ghost {
     real: HWND,
     picture: Framebuffer,
     at: Rect,
-    start: Instant,
+    /// When its first frame showed (the clock starts then: the opening window's first paint and
+    /// glass may hold the thread longer than the whole animation), and how many have shown.
+    start: Option<Instant>,
+    frames: u32,
 }
 
 thread_local! {
@@ -108,8 +111,19 @@ fn start(real: HWND, picture: Framebuffer, at: Rect) {
         return;
     }
     windows_animation_off(hwnd);
-    let ghost = Ghost { hwnd, real, picture, at, start: Instant::now() };
-    step(&ghost);
+    log(&format!(
+        "window animation: {} {}x{} at ({}, {}), picture {}x{}",
+        if real.is_null() { "closing" } else { "opening" },
+        at.w,
+        at.h,
+        at.x,
+        at.y,
+        picture.width,
+        picture.height
+    ));
+    // Its first frame comes at the first tick, when the thread is free again (a layered window
+    // shows nothing until it has a picture).
+    let ghost = Ghost { hwnd, real, picture, at, start: None, frames: 0 };
     // SAFETY: our own window.
     unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
     GHOSTS.with_borrow_mut(|g| g.push(ghost));
@@ -120,16 +134,21 @@ fn start(real: HWND, picture: Framebuffer, at: Rect) {
 }
 
 /// Shows a ghost's frame now; false once its animation is over.
-fn step(g: &Ghost) -> bool {
+fn step(g: &mut Ghost) -> bool {
     let opening = !g.real.is_null();
     // SAFETY: a plain query about a window handle.
     if opening && unsafe { IsWindow(g.real) } == 0 {
         return false;
     }
-    let Some((scale, alpha, down)) = window_anim::look(opening, g.start.elapsed().as_millis() as u64) else { return false };
+    let ms = g.start.get_or_insert_with(Instant::now).elapsed().as_millis() as u64;
+    let Some((scale, alpha, down)) = window_anim::look(opening, ms) else { return false };
     let frame = window_anim::scaled(&g.picture, scale, down);
     let coverage: Vec<u8> = frame.pixels.iter().map(|&p| (p >> 24) as u8).collect();
-    crate::layered::present_faded(g.hwnd, g.at, &frame, &coverage, (alpha * 255.0 + 0.5) as u8);
+    if !crate::layered::present_faded(g.hwnd, g.at, &frame, &coverage, (alpha * 255.0 + 0.5) as u8) {
+        log(&format!("window animation: a frame was refused ({}x{} picture for {}x{})", frame.width, frame.height, g.at.w, g.at.h));
+        return false;
+    }
+    g.frames += 1;
     true
 }
 
@@ -149,11 +168,16 @@ fn show_real(real: HWND) {
 
 unsafe extern "system" fn tick(_: HWND, _: u32, _: usize, _: u32) {
     let done: Vec<Ghost> = GHOSTS.with_borrow_mut(|gs| {
-        let (live, done): (Vec<Ghost>, Vec<Ghost>) = std::mem::take(gs).into_iter().partition(step);
+        let (mut live, mut done) = (Vec::new(), Vec::new());
+        for mut g in std::mem::take(gs) {
+            if step(&mut g) { live.push(g) } else { done.push(g) }
+        }
         *gs = live;
         done
     });
     for g in done {
+        let ms = g.start.map_or(0, |t| t.elapsed().as_millis());
+        log(&format!("window animation: {} done, {} frames in {ms} ms", if g.real.is_null() { "closing" } else { "opening" }, g.frames));
         show_real(g.real);
         // SAFETY: the ghost window is ours.
         unsafe { DestroyWindow(g.hwnd) };
