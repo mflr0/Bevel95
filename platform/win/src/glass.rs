@@ -403,6 +403,14 @@ pub fn bare_glass_at(bar: HWND, r: Rect, monitor: &RECT, color: Colorization, cl
     Some(glass::glass(&behind(bar, at)?, r.x - at.x, r.y - at.y, r.w, r.h, &color))
 }
 
+/// What `bare_glass_at` blurs: the screen round `r` on `monitor` (the bar `bar` and the windows
+/// `leave_out` was given unseen) and where that is. A window that follows what is behind it
+/// compares it with the last one before it blurs again. None: the screen could not be read.
+pub fn backdrop_at(bar: HWND, r: Rect, monitor: &RECT) -> Option<(Framebuffer, Rect)> {
+    let at = reach(r, rect(monitor));
+    Some((behind(bar, at)?, at))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
