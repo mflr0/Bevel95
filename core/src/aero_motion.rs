@@ -75,6 +75,10 @@ const CHECK_BOX: &[&[u16]] = &[
 /// disabled.
 const DROP_LIST: &[&[u16]] = &[&[0, 225, 150, 150], &[635, 0, 150, 150], &[225, 225, 0, 0], &[375, 0, 0, 0]];
 
+/// The caption's X (DWM's, not aero.msstyles'; filmed on the VM: hot in about 100 ms, out about
+/// 175, pressed at once): normal, hot, pressed.
+const CAPTION_CLOSE: &[&[u16]] = &[&[0, 100, 0], &[175, 0, 0], &[175, 0, 0]];
+
 /// How long the default button takes from one end of its pulse to the other (PBS_DEFAULTED to
 /// PBS_DEFAULTED_ANIMATING's 1000 ms; the VM's films: back again in as long).
 const PULSE_MS: u64 = 1000;
@@ -87,6 +91,7 @@ pub fn duration(part: &str, from: i32, to: i32) -> u32 {
         "radio button" => RADIO_BUTTON,
         "check box" => CHECK_BOX,
         "drop-down list" => DROP_LIST,
+        "caption close" => CAPTION_CLOSE,
         _ => return 0,
     };
     let at = |s: i32| usize::try_from(s).ok();
@@ -153,6 +158,11 @@ pub fn with_motion<R>(m: &mut Motion, now: u64, scene: u64, pulse: bool, f: impl
     let out = f();
     *m = MOTION.with_borrow_mut(|cur| std::mem::replace(cur, outer)).unwrap_or_default();
     out
+}
+
+/// Whether control `part` of the window being painted is fading now (its last paint).
+pub fn is_fading(part: &str) -> bool {
+    MOTION.with_borrow(|m| m.as_ref().is_some_and(|m| m.shown.iter().any(|s| s.part == part && s.from.is_some())))
 }
 
 fn grab(fb: &Framebuffer, r: Rect) -> Vec<u32> {

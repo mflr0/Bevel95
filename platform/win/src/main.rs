@@ -48,6 +48,7 @@ mod jump_list;
 mod keys;
 mod kit;
 mod layered;
+mod window_anim;
 mod monitor_lines;
 mod notify_window;
 mod often;

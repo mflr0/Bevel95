@@ -3101,9 +3101,33 @@ kit windows keep the bar's look.
   over the fade, not in it. Bevel95 paints a frame every 15 ms while anything fades or the default button
   pulses (about 1 ms a paint at 96 DPI with the frame kept: `PropertiesWindow` paints DWM's frame again only
   when its glass or the X changes), and not otherwise.
+- **Hot area** (the VM, 2026-12-10): a check box or radio button lights (hot, pressed) while the pointer is
+  anywhere on the control, its label too, not only on the box (`aero_controls::lit_by`; the Connect to a
+  Network box too).
+- **The caption's X, measured again** (the VM at 96 DPI, 2026-12-10, `xcmp` of the X's 49 x 21 against
+  Bevel95's): its row 0 is the frame's dark top line (the picture shows from row 1); the glyph's picture
+  repeats its outer columns, DWM shows the 11 middle ones (ink from column 20 to 30); the glow lies under
+  the button both hot and held. Within 7 levels on average at rest, hot and held (the rest is the glass
+  behind, which differs); not in front, the X's shape matches and only the inactive glass differs (as
+  above). DWM fades it: hot in about 100 ms, out about 175 (filmed: the glow goes at once, the rest in
+  about 150), held at once (`aero_motion`, "caption close").
+- **Corners**: the window is shaped (a region, `Form::cut_rows`) to the frame's own round corners, the
+  pixels where DWM's frame has no glass (`seven::flyout::cut_rows`: 5, 3, 2, 1, 1, 1 columns at the top
+  corners and the same at the bottom ones), so what is behind shows there, as on Windows 7; Windows 11's own
+  rounding is turned off for it (DWMWCP_DONOTROUND). Not compared with the VM pixel by pixel.
+- **Opening and closing** (`core/src/seven/window_anim.rs`, `platform/win/src/window_anim.rs`): DWM's
+  animation, filmed on the VM: opening, the window grows from 0.9 to its size and fades in, linearly, in
+  about 160 ms (145 at 96 DPI, 170 at 200%), about its middle column and a point about a fifth of the way
+  down (23%, 17%); closing, it shrinks to about 0.93 by the square of the time towards a point 77% down and
+  fades out late (1 - t^6), in about 190 ms (filmed at 200% only). Drawn by a see-through picture of the
+  window over it (the window unseen until it has grown in) or where it was; Windows 11's own animation is
+  turned off for the window (DWMWA_TRANSITIONS_FORCEDISABLED). The sheets and Connect to a Network.
+  PROVISIONAL (few films at the VM's pace); minimizing not measured (the sheets have no minimize).
 - **The glass follows** (`platform/win/src/properties_window.rs`): the screen behind the window is read every
   250 ms, and every 15 ms from when the window moves or that screen changes until it has stayed the same for
-  30 reads; the glass is blurred again only when it differs (as the bar's own glass, `GLASS_MS`). Dragged, the
+  30 reads; the glass is blurred again only when it differs (as the bar's own glass, `GLASS_MS`), and then only
+  the frame's four strips (the client covers the rest: about a quarter of the window's area, each strip
+  starting on a column of the blur's phase, so the pixels are the whole blur's). Dragged, the
   frame's glass follows at that pace.
 - Other sizes: drawn at 96 DPI and enlarged with the window, as XP's skin is.
 - **Compared** (`core/tests/seven_sheets.rs`, ignored tests `compare_windows_7s_taskbar_page` with `VM_PAGE`

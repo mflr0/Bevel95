@@ -101,6 +101,15 @@ fn write_seven_sheets() {
     BASIC.with(|b| b.set(true));
     write_png(&out.join("settings-0-basic.png"), &sheet(Sheet::Bevel95, 0, None));
     BASIC.with(|b| b.set(false));
+    // The caption's X held down, and the frame of a window not in front (plain and hot).
+    for (name, active, held, hot) in [("close-pressed", true, true, true), ("inactive", false, false, false), ("inactive-hot", false, false, true)] {
+        let (w, h) = (354, 413);
+        let g = Glass { glass: Framebuffer::new(w, h, GLASS), at: (100, 100), screen: (1920, 1080), basic: false, active };
+        let mut fb = Framebuffer::new(w, h, 0xFFF0_F0F0);
+        let close = bevel_core::aero_controls::close_button(w, false);
+        with_hot(hot.then_some((330, 8)), || bevel_core::aero_controls::frame(&mut fb, &g, "Taskbar and Start Menu Properties", (close, held)));
+        write_png(&out.join(format!("frame-{name}.png")), &fb);
+    }
     println!("{}", out.display());
 }
 
