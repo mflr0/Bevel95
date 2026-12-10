@@ -30,8 +30,8 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GW_OWNER, GetForegroundWindow, GetWindow, IsWindow, KillTimer, PostMessageW, SW_SHOWNOACTIVATE, SetForegroundWindow, WM_APP,
-    SetTimer, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_TIMER,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GW_OWNER, GetForegroundWindow, GetWindow, IsWindow, PostMessageW, SW_SHOWNOACTIVATE, SetForegroundWindow, WM_APP,
+    ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_TIMER,
     WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -100,7 +100,6 @@ struct Open {
 
 /// The list's motion timer and its tick.
 const MOTION: usize = 1;
-const MOTION_MS: u32 = 15;
 
 thread_local! {
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
@@ -635,7 +634,7 @@ fn build(owner: HWND, program: Program, places: Vec<Place>, previous: HWND, moti
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         take_focus(hwnd);
         if motion.is_some() {
-            SetTimer(hwnd, MOTION, MOTION_MS, None);
+            crate::frame::start(hwnd, MOTION);
         }
     }
     crate::monitor_lines::raise();
@@ -676,8 +675,7 @@ pub fn close() {
     })
     .flatten();
     if let Some(hwnd) = started {
-        // SAFETY: our own window and timer (setting it again only restarts its count).
-        unsafe { SetTimer(hwnd, MOTION, MOTION_MS, None) };
+        crate::frame::start(hwnd, MOTION);
     }
 }
 
@@ -696,8 +694,7 @@ fn destroy() {
 /// place; at the end of the opening it rests, at the end of the closing it goes.
 fn step(hwnd: HWND) {
     let Some((opening, shown)) = with_open(|o| o.motion.map(|(opening, at)| (opening, jump::shown(opening, at.elapsed().as_secs_f32() * 1000.0)))).flatten() else {
-        // SAFETY: our own window and timer.
-        unsafe { KillTimer(hwnd, MOTION) };
+        crate::frame::stop(hwnd, MOTION);
         return;
     };
     let done = if opening { shown >= 1.0 } else { shown <= 0.0 };
@@ -713,8 +710,7 @@ fn step(hwnd: HWND) {
     });
     present((shown * 255.0).round() as u8);
     if done {
-        // SAFETY: our own window and timer.
-        unsafe { KillTimer(hwnd, MOTION) };
+        crate::frame::stop(hwnd, MOTION);
     }
 }
 

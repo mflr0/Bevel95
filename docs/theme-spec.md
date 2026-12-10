@@ -130,7 +130,7 @@ RetroBar and 98.css do the same).
 | **Dragged** button (Bevel95's own: no Windows before 7 dragged task buttons) | its look from before the press (raised, or the Active look for the window in front, its checkerboard moving with it); the pressed point stays under the pointer, 1x pixel for 1x pixel; it stops at the row's ends; drawn over the others; it takes the place its middle is over (the line between two places is the middle of the gap between them) | same | ours (PROVISIONAL), `tasks::drag_step` |
 | Windows 7's dragged slot | held: it moves once the pointer goes more than 12 pixels sideways at 150% (8 at 100%); then it follows the pointer from where it is, a pinned slot and a running one alike; **it goes past the last slot, along the band's empty part, to the band's end** (its right edge 11 pixels before the language button at 150%; our rule: the end of the slots' room), never left of the first slot nor over Start or the notification area; the pointer off the bar (above it, even 150 pixels) or past the ends, it keeps following along the bar only, no Jump List; let go past the last slot it settles in the last place; drawn over the others | — | Windows 7 at 150%, 2026-12-08 and 2026-12-10, `tasks::drag_step_to`, `bar::seven_drag_end` |
 | Sliding buttons | a neighbour whose place changes, the dragged button at its release, every button after Esc: **100 ms**, quick at first and gentle at the end (quadratic ease-out: three quarters of the way at half the time), whole 1x pixels | same | ours (PROVISIONAL), `tasks::SLIDE_MS` |
-| Repaint while dragging or sliding | the task area only: at each move of the pointer and on a 15 ms timer (Windows' timers come about every 16 ms; measured live: 396 steps in 6.5 s), stopped at rest | same | ours, `bar::MOTION_MS` |
+| Repaint while dragging or sliding | the task area only: at each move of the pointer and at each of the screen's frames (the frame clock, `frame.rs`: DWM's frames, at least 12 ms apart; a 15 ms timer came every 15.5 ms on average, 30 at worst, out of step with the screen), stopped at rest | same | ours, `frame.rs` |
 
 ## Notification area and clock
 
@@ -2587,9 +2587,15 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   TaskBand2's own (1014; TaskBand2Composited overrides only parts 1 and 2); the orb at 100% is explorer.exe's
   6805 at (0, -7); Show desktop solved from the captures over black and white.
 - Read: Bevel95 reads the screen behind the bar through Windows' magnifier with the bar left out of the
-  magnifier's picture (the bar stays in screen captures), at the tick (100 ms) and every 15 ms while it changes.
-  One magnifier for each size read (the bar's, the previews', a flyout's; three at most, the one read least lately
-  made again): making one takes about 90 ms on the owner's PC, a read at its size 3 to 5.
+  magnifier's picture (the bar stays in screen captures), on a thread of its own (`glass::watch`): every 100 ms
+  while what is behind stays still, and at most every 16.7 ms (a 60 Hz screen's frame) for 30 reads after it
+  changed; each change is blurred there and the bar painted. A read at the bar's size (2,580×47) takes 13.3 ms on
+  the owner's PC (2026-12-10, `examples/frame_cost.rs`: four of its 300 Hz screen's frames; 1 to 4 ms of
+  processor), the blur 3 ms: on the bar's thread, as until then, they held every animation back while the screen
+  behind moved. Its magnifiers are made again when the windows left out change (a magnifier that has read takes a
+  new list about 100 ms later, and the glass showed a preview just opened). One magnifier for each size read on a
+  thread (the bar's, the previews', a flyout's; three at most, the one read least lately made again): making one
+  takes about 70 ms on the owner's PC.
 - Left out of every read as well, as DWM shows no window above the glass: Bevel95's previews, box of hidden icons,
   Jump List, flyouts and every menu (since 2026-12-09: the bar's right-click menu, which stands over the bar's top
   rows, showed blurred in the glass as a glow round the menu).

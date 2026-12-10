@@ -47,7 +47,6 @@ pub const SEVEN_VOLUME_CLASS: &str = "Bevel95SevenVolume";
 const POLL: usize = 1;
 const POLL_MS: u32 = 30;
 const GLOW: usize = 2;
-const MOTION_MS: u32 = 15;
 const REPEAT: usize = 3;
 const REPEAT_FIRST_MS: u32 = 400;
 const REPEAT_MS: u32 = 100;
@@ -421,13 +420,10 @@ fn glow_step(hwnd: HWND, started: bool) {
         bevel_core::seven_bar::step_glow(&mut o.glow, pointer, ms)
     })
     .unwrap_or(false);
-    // SAFETY: our own window and timer (setting it again only restarts its count).
-    unsafe {
-        if moving {
-            SetTimer(hwnd, GLOW, MOTION_MS, None);
-        } else {
-            KillTimer(hwnd, GLOW);
-        }
+    if moving {
+        crate::frame::start(hwnd, GLOW);
+    } else {
+        crate::frame::stop(hwnd, GLOW);
     }
     repaint(hwnd);
 }

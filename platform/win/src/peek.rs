@@ -63,10 +63,9 @@ struct State {
     /// The screen as it was, fading; the sheets. Made at the first peek, kept.
     picture: HWND,
     sheets: HWND,
-    /// Where both stand (the bar's monitor), when the fade began, its timer.
+    /// Where both stand (the bar's monitor), when the fade began.
     area: Rect,
     began: Option<Instant>,
-    fade_timer: usize,
     /// What the peek waited for will show, made during the wait.
     ready: Option<Ready>,
 }
@@ -96,7 +95,6 @@ thread_local! {
             sheets: null_mut(),
             area: Rect::new(0, 0, 0, 0),
             began: None,
-            fade_timer: 0,
             ready: None,
         })
     };
@@ -465,23 +463,17 @@ fn framed(w: HWND) -> bool {
 fn fade() {
     STATE.with_borrow_mut(|s| {
         s.began = Some(Instant::now());
-        if s.fade_timer == 0 {
-            // SAFETY: a timer of this thread, which pumps messages; `fade_step` is its procedure.
-            s.fade_timer = unsafe { SetTimer(null_mut(), 0, 16, Some(fade_step)) };
-        }
+        crate::frame::start(crate::bar::BAR_HWND.load(std::sync::atomic::Ordering::SeqCst) as HWND, crate::bar::PEEK_FADE);
     });
 }
 
 fn stop_fade(s: &mut State) {
     s.began = None;
-    if s.fade_timer != 0 {
-        // SAFETY: a timer of this thread's.
-        unsafe { KillTimer(null_mut(), s.fade_timer) };
-        s.fade_timer = 0;
-    }
+    crate::frame::stop(crate::bar::BAR_HWND.load(std::sync::atomic::Ordering::SeqCst) as HWND, crate::bar::PEEK_FADE);
 }
 
-unsafe extern "system" fn fade_step(_: HWND, _: u32, _: usize, _: u32) {
+/// One frame of the fade (the frame clock's step on the bar: `bar::PEEK_FADE`).
+pub fn fade_step() {
     let (picture, ms) = STATE.with_borrow(|s| (s.picture, s.began.map(|b| b.elapsed().as_millis().min(10_000) as u32)));
     let alpha = ms.map_or(0, look::fading);
     crate::layered::fade(picture, alpha);

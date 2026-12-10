@@ -34,8 +34,8 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, IsWindow, KillTimer, PostMessageW, SW_SHOW, SWP_NOACTIVATE,
-    SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, IsWindow, PostMessageW, SW_SHOW, SWP_NOACTIVATE,
+    SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED,
     WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_TIMER, WS_EX_LAYERED,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -49,7 +49,6 @@ pub const SEVEN_NETWORK_CLASS: &str = "Bevel95SevenNetwork";
 
 /// The refresh button's fade (as the volume flyout's buttons').
 const GLOW: usize = 1;
-const MOTION_MS: u32 = 15;
 const REFRESH: PointerPart = PointerPart::TrayIcon(0);
 /// Posted to the flyout when a Wi-Fi list was read (`read_wifi`).
 const WM_WIFI_READ: u32 = WM_APP + 1;
@@ -446,13 +445,10 @@ fn glow_step(hwnd: HWND, started: bool) {
         bevel_core::seven_bar::step_glow(&mut o.glow, pointer, ms)
     })
     .unwrap_or(false);
-    // SAFETY: our own window and timer (setting it again only restarts its count).
-    unsafe {
-        if moving {
-            SetTimer(hwnd, GLOW, MOTION_MS, None);
-        } else {
-            KillTimer(hwnd, GLOW);
-        }
+    if moving {
+        crate::frame::start(hwnd, GLOW);
+    } else {
+        crate::frame::stop(hwnd, GLOW);
     }
     repaint(hwnd);
 }

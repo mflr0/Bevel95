@@ -12,7 +12,7 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, KillTimer, SetTimer, WM_TIMER, HWND_TOPMOST, MA_NOACTIVATE, SW_HIDE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, WM_TIMER, HWND_TOPMOST, MA_NOACTIVATE, SW_HIDE,
     SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST,
     WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -151,8 +151,7 @@ fn show_placed(owner: HWND, text: &str, bar_tip: bool, place: &Placer) {
     crate::layered::present_faded(hwnd, Rect::new(x, y, w, h), &pic, &coverage, if fades { 0 } else { 255 });
     if fades {
         *FADE_FROM.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
-        // SAFETY: our own window's timer.
-        unsafe { SetTimer(hwnd, FADE, 15, None) };
+        crate::frame::start(hwnd, FADE);
     }
     // SAFETY: our own window, shown without taking the focus.
     unsafe {
@@ -168,7 +167,7 @@ pub fn hide() {
     if !hwnd.is_null() {
         // SAFETY: our own window and timer.
         unsafe {
-            KillTimer(hwnd, FADE);
+            crate::frame::stop(hwnd, FADE);
             ShowWindow(hwnd, SW_HIDE);
         }
     }
@@ -204,8 +203,7 @@ pub unsafe extern "system" fn tip_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             let ms = FADE_FROM.lock().unwrap_or_else(|e| e.into_inner()).map_or(FADE_MS, |t| t.elapsed().as_secs_f32() * 1000.0);
             crate::layered::fade(hwnd, (ms / FADE_MS * 255.0).min(255.0) as u8);
             if ms >= FADE_MS {
-                // SAFETY: our own window's timer.
-                unsafe { KillTimer(hwnd, FADE) };
+                crate::frame::stop(hwnd, FADE);
             }
             return 0;
         }

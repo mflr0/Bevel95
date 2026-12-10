@@ -4,42 +4,67 @@
 //! The screen is read through Windows' magnifier with the bar left out of the magnifier's own
 //! picture (`MagSetWindowFilterList`): the bar stays in screen captures, where it must, for a
 //! screen that reaches its person through one (a remote desktop's stream, a virtual machine's
-//! window); kept out of them the bar vanished there (the owner, 2026-12-08). The tick reads the
-//! screen again, and the glass is made again when it changed.
+//! window); kept out of them the bar vanished there (the owner, 2026-12-08).
+//!
+//! The bar's glass is kept on a thread of its own (`watch`): a read at the bar's size takes about
+//! 13 ms (2,580×47 on the owner's PC, 2026-12-10: mostly waiting, 1 to 4 ms of processor) and its
+//! blur 3 to 4 ms more, which on the bar's thread held every animation back by a frame or two
+//! whenever the screen behind changed. The thread reads every 100 ms while the screen behind stays
+//! still and at a 60 Hz screen's pace (one read every 16.7 ms at most) while it moves, and has
+//! the bar painted when the glass changed, as Windows 7's DWM followed what was behind.
 //! shortcut: Bevel95's own windows by the bar (a tooltip, the Start menu) are blurred into its top
 //! rows, where Windows 7 left windows above the bar out; upgrade by leaving them out too.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use bevel_core::fb::{Framebuffer, Rect};
 use bevel_core::seven::glass::{self, Colorization, REACH_X, REACH_Y};
 use windows_sys::Win32::Foundation::{HWND, RECT};
-use windows_sys::Win32::Graphics::Gdi::HRGN;
+use windows_sys::Win32::Graphics::Gdi::{HRGN, InvalidateRect};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Magnification::{
     MAGIMAGEHEADER, MW_FILTERMODE_EXCLUDE, MagInitialize, MagSetImageScalingCallback, MagSetWindowFilterList,
     MagSetWindowSource, WC_MAGNIFIER,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, LWA_ALPHA, SetLayeredWindowAttributes, WS_CHILD, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP,
-    WS_VISIBLE,
+    CreateWindowExW, DestroyWindow, DispatchMessageW, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, SetLayeredWindowAttributes,
+    WS_CHILD, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 use crate::log::log;
 use crate::util::wide;
 
-/// The glass last made, and what it was made from.
-pub struct Backdrop {
+/// What the bar's glass is made for: the bar window, its place and monitor (screen pixels), the
+/// colour.
+#[derive(Clone, Copy, PartialEq)]
+struct Watch {
+    hwnd: usize,
     bar: Rect,
+    monitor: Rect,
     color: Colorization,
-    /// The screen around the bar, the bar left out, as last read.
+}
+
+/// The bar's glass last made, and what it was made for and from.
+struct Made {
+    watch: Watch,
+    /// The screen around the bar, the bar left out, as read.
     around: Framebuffer,
     glass: Framebuffer,
-    /// False once `changed` read a new `around`: the glass is made again at the next paint.
-    fresh: bool,
 }
+
+/// The glass the watcher keeps (None: the bar has no clear glass, and nothing is read).
+static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
+static MADE: Mutex<Option<Made>> = Mutex::new(None);
+
+/// Our other windows the glass never shows (Windows 7's previews and box of hidden icons, which
+/// stand over the bar's top rows with their shadow: DWM's glass showed no window above it), and
+/// how many times that list changed (every thread's magnifiers take it again).
+static ALSO_OUT: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static OUT_CHANGES: AtomicU32 = AtomicU32::new(0);
 
 fn rect(r: &RECT) -> Rect {
     Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top)
@@ -53,8 +78,11 @@ fn reach(bar: Rect, monitor: Rect) -> Rect {
     Rect::new(x, y, right - x, bottom - y)
 }
 
-/// What the magnifier last showed (its callback runs inside `MagSetWindowSource`).
-static SHOWN: Mutex<Option<Framebuffer>> = Mutex::new(None);
+thread_local! {
+    /// What the magnifier last showed (its callback runs inside `MagSetWindowSource`, on the
+    /// reading thread: the bar's thread and the watcher read at the same time).
+    static SHOWN: std::cell::RefCell<Option<Framebuffer>> = const { std::cell::RefCell::new(None) };
+}
 
 /// The magnifier's picture, kept as the screen's own pixels: 32-bit, blue first.
 unsafe extern "system" fn shown(
@@ -79,21 +107,23 @@ unsafe extern "system" fn shown(
             fb.set(x as i32, y as i32, 0xFF00_0000 | u32::from_le_bytes([p[0], p[1], p[2], 0]));
         }
     }
-    *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(fb);
+    SHOWN.set(Some(fb));
     1
 }
 
 /// One magnifier, made for the one size it reads and never resized: the bar it leaves out (null:
-/// its filter is set at the next read), and the read it last served.
+/// its filter is set at the next read) and `OUT_CHANGES` when it was set, and the read it last
+/// served.
 #[derive(Clone, Copy)]
 struct Reader {
     mag: HWND,
     left_out: HWND,
+    changes: u32,
     size: (i32, i32),
     used: u32,
 }
 
-const NO_READER: Reader = Reader { mag: null_mut(), left_out: null_mut(), size: (0, 0), used: 0 };
+const NO_READER: Reader = Reader { mag: null_mut(), left_out: null_mut(), changes: 0, size: (0, 0), used: 0 };
 
 /// The magnifiers' host window (never shown) and one magnifier for each size read lately (the
 /// bar's, the previews', a flyout's): making one costs about 90 ms, a read at its size about 5.
@@ -105,37 +135,33 @@ struct Mag {
 }
 
 thread_local! {
-    /// The magnifiers; null until made.
+    /// Each thread's magnifiers (the bar's thread's, the watcher's); null until made.
     static MAGNIFIER: Cell<Mag> = const { Cell::new(Mag { host: null_mut(), readers: [NO_READER; 3], reads: 0 }) };
-    /// Our other windows the glass never shows (Windows 7's previews and box of hidden icons,
-    /// which stand over the bar's top rows with their shadow: DWM's glass showed no window above it).
-    static ALSO_OUT: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
+}
+
+fn also_out() -> std::sync::MutexGuard<'static, Vec<usize>> {
+    ALSO_OUT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Leaves `hwnd` out of every glass read from now on, as the bar is.
 pub fn leave_out(hwnd: HWND) {
-    ALSO_OUT.with_borrow_mut(|out| {
-        if !out.contains(&hwnd) {
-            out.push(hwnd);
-        }
-    });
-    refilter();
-}
-
-/// Each magnifier's filter is set again at its next read.
-fn refilter() {
-    let mut m = MAGNIFIER.get();
-    for r in &mut m.readers {
-        r.left_out = null_mut();
+    let mut out = also_out();
+    if !out.contains(&(hwnd as usize)) {
+        out.push(hwnd as usize);
+        OUT_CHANGES.fetch_add(1, Ordering::SeqCst);
     }
-    MAGNIFIER.set(m);
 }
 
 /// Takes `hwnd` off the windows left out (before it is destroyed: the magnifier refuses a list
 /// that names a window gone).
 pub fn let_in(hwnd: HWND) {
-    ALSO_OUT.with_borrow_mut(|out| out.retain(|&w| w != hwnd));
-    refilter();
+    also_out().retain(|&w| w != hwnd as usize);
+    OUT_CHANGES.fetch_add(1, Ordering::SeqCst);
+}
+
+/// The bar and the windows left out with it.
+fn left_out(bar: HWND) -> Vec<HWND> {
+    std::iter::once(bar).chain(also_out().iter().map(|&w| w as HWND)).collect()
 }
 
 /// The screen's `r` as it shows, but for the bar and our windows left out (`leave_out`): what
@@ -153,7 +179,7 @@ pub fn screen_without(r: Rect, out: &[HWND]) -> Option<Framebuffer> {
         return None;
     }
     let bar = crate::bar::BAR_HWND.load(std::sync::atomic::Ordering::SeqCst) as HWND;
-    let mut left_out: Vec<HWND> = std::iter::once(bar).chain(ALSO_OUT.with_borrow(|o| o.clone())).chain(out.iter().copied()).collect();
+    let mut left_out: Vec<HWND> = left_out(bar).into_iter().chain(out.iter().copied()).collect();
     // SAFETY: our own magnifier, made, given its list and read once, then destroyed; `left_out` holds
     // that many windows; its picture comes back through `shown`, within the call.
     unsafe {
@@ -165,7 +191,7 @@ pub fn screen_without(r: Rect, out: &[HWND]) -> Option<Framebuffer> {
             && MagSetWindowFilterList(mag, MW_FILTERMODE_EXCLUDE, left_out.len() as i32, left_out.as_mut_ptr()) != 0
             && MagSetWindowSource(mag, RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() }) != 0;
         DestroyWindow(mag);
-        let fb = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let fb = SHOWN.take();
         fb.filter(|f| read && f.width == r.w && f.height == r.h)
     }
 }
@@ -222,7 +248,7 @@ fn behind(bar: HWND, r: Rect) -> Option<Framebuffer> {
                     MAGNIFIER.set(m);
                     return None;
                 }
-                m.readers[k] = Reader { mag, left_out: null_mut(), size: (r.w, r.h), used: 0 };
+                m.readers[k] = Reader { mag, left_out: null_mut(), changes: 0, size: (r.w, r.h), used: 0 };
                 k
             }
         };
@@ -230,8 +256,9 @@ fn behind(bar: HWND, r: Rect) -> Option<Framebuffer> {
         k
     };
     let reader = &mut m.readers[k];
-    if reader.left_out != bar {
-        let mut out: Vec<HWND> = std::iter::once(bar).chain(ALSO_OUT.with_borrow(|o| o.clone())).collect();
+    let changes = OUT_CHANGES.load(Ordering::SeqCst);
+    if reader.left_out != bar || reader.changes != changes {
+        let mut out = left_out(bar);
         // SAFETY: `reader.mag` is our magnifier; `out` holds that many windows.
         if unsafe { MagSetWindowFilterList(reader.mag, MW_FILTERMODE_EXCLUDE, out.len() as i32, out.as_mut_ptr()) } == 0 {
             log("Aero: the magnifier would not leave the bar out");
@@ -239,51 +266,122 @@ fn behind(bar: HWND, r: Rect) -> Option<Framebuffer> {
             return None;
         }
         reader.left_out = bar;
+        reader.changes = changes;
     }
     let mag = reader.mag;
     MAGNIFIER.set(m);
     let source = RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() };
     // SAFETY: `mag` is our magnifier; its picture comes back through `shown`, within the call.
     let read = unsafe { MagSetWindowSource(mag, source) != 0 };
-    let fb = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let fb = SHOWN.take();
     fb.filter(|f| read && f.width == r.w && f.height == r.h)
 }
 
-/// The glass behind the bar window `hwnd` at `bar` on `monitor` (screen pixels), made again only
-/// when the bar moved, the colour changed or `changed` dropped it; with Enable transparency
-/// cleared (`clear` false) one opaque colour, nothing read. None: the screen could not be read,
-/// and the bar is drawn as Basic.
-pub fn glass_for(
-    hwnd: HWND,
-    bar: &RECT,
-    monitor: &RECT,
-    color: Colorization,
-    clear: bool,
-    last: &mut Option<Backdrop>,
-) -> Option<Framebuffer> {
-    let bar = rect(bar);
-    let monitor = rect(monitor);
-    // DWM's reflection over the glass, stretched over the bar's screen.
-    let reflected = |mut g: Framebuffer| {
-        glass::reflect(&mut g, bar.x - monitor.x, bar.y - monitor.y, monitor.w, monitor.h);
-        g
-    };
+/// The glass behind the bar window `hwnd` at `bar` on `monitor` (screen pixels), as the watcher
+/// last made it (`watch`), else made now; with Enable transparency cleared (`clear` false) one
+/// opaque colour, nothing read. None: the screen could not be read, and the bar is drawn as Basic.
+pub fn glass_for(hwnd: HWND, bar: &RECT, monitor: &RECT, color: Colorization, clear: bool) -> Option<Framebuffer> {
+    let watch = Watch { hwnd: hwnd as usize, bar: rect(bar), monitor: rect(monitor), color };
+    *WATCH.lock().unwrap_or_else(|e| e.into_inner()) = clear.then_some(watch);
     if !clear {
-        *last = None;
-        return Some(reflected(Framebuffer::new(bar.w.max(0), bar.h.max(0), color.opaque())));
+        let mut g = Framebuffer::new(watch.bar.w.max(0), watch.bar.h.max(0), color.opaque());
+        reflect(&mut g, &watch);
+        return Some(g);
     }
-    if let Some(b) = last.as_ref().filter(|b| b.fresh && b.bar == bar && b.color == color) {
-        return Some(b.glass.clone());
+    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(m) = made.as_ref().filter(|m| m.watch == watch) {
+        return Some(m.glass.clone());
     }
-    let at = reach(bar, monitor);
-    // The screen as `changed` last read it while the bar stays, else read now.
-    let around = match last.take().filter(|b| b.bar == bar) {
-        Some(b) => b.around,
-        None => behind(hwnd, at)?,
-    };
-    let glass = reflected(glass::glass(&around, bar.x - at.x, bar.y - at.y, bar.w, bar.h, &color));
-    *last = Some(Backdrop { bar, color, around, glass: glass.clone(), fresh: true });
+    let around = behind(hwnd, reach(watch.bar, watch.monitor))?;
+    let glass = make(&watch, &around);
+    *made = Some(Made { watch, around, glass: glass.clone() });
     Some(glass)
+}
+
+/// Stops the watcher reading (the bar is no longer drawn with glass).
+pub fn unwatch() {
+    *WATCH.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// DWM's reflection over the glass, stretched over the bar's screen.
+fn reflect(g: &mut Framebuffer, w: &Watch) {
+    glass::reflect(g, w.bar.x - w.monitor.x, w.bar.y - w.monitor.y, w.monitor.w, w.monitor.h);
+}
+
+/// The bar's glass from the screen `around` it.
+fn make(w: &Watch, around: &Framebuffer) -> Framebuffer {
+    let at = reach(w.bar, w.monitor);
+    let mut g = glass::glass(around, w.bar.x - at.x, w.bar.y - at.y, w.bar.w, w.bar.h, &w.color);
+    reflect(&mut g, w);
+    g
+}
+
+/// Starts the thread that keeps the bar's glass: it reads the screen behind the bar every 100 ms,
+/// and at most every 16.7 ms (a 60 Hz screen's frame) once it changed until it stays still for
+/// `STILL_READS` reads; each change is made into glass there and the bar painted. Its magnifiers
+/// are made again when the windows left out change: one that has read takes a new list only about
+/// 100 ms later (2026-12-10, Windows 11), and the bar's glass showed a preview or a flyout that
+/// had just opened over it, then lost it.
+pub fn watch() {
+    const STILL_READS: u32 = 30;
+    let spawned = bevel_winkit::worker::spawn("glass", || {
+        let (mut still, mut changes) = (STILL_READS, OUT_CHANGES.load(Ordering::SeqCst));
+        let (mut reads, mut steps) = (crate::frame::Times::new("Aero: the glass's reads"), crate::frame::Times::new("Aero: the glass's steps (read, blur)"));
+        loop {
+            let began = Instant::now();
+            // The thread's own windows (the magnifiers' host) answer the messages sent them.
+            let mut msg = MSG::default();
+            // SAFETY: a plain message pump of this thread.
+            while unsafe { PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) } != 0 {
+                unsafe { DispatchMessageW(&msg) };
+            }
+            let watch = *WATCH.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(w) = watch else {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            };
+            let now_changes = OUT_CHANGES.load(Ordering::SeqCst);
+            if now_changes != changes {
+                changes = now_changes;
+                forget_readers();
+            }
+            let Some(around) = behind(w.hwnd as HWND, reach(w.bar, w.monitor)) else {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            };
+            let read = began.elapsed();
+            let same = MADE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|m| m.watch == w && m.around == around);
+            if same {
+                still = still.saturating_add(1);
+            } else {
+                still = 0;
+                let glass = make(&w, &around);
+                *MADE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Made { watch: w, around, glass });
+                // SAFETY: the bar's window, only a repaint queued (from any thread).
+                unsafe { InvalidateRect(w.hwnd as HWND, null(), 0) };
+            }
+            reads.add(read);
+            steps.add(began.elapsed());
+            let pause = if still >= STILL_READS { Duration::from_millis(100) } else { Duration::from_micros(16_667) };
+            std::thread::sleep(pause.saturating_sub(began.elapsed()));
+        }
+    });
+    if let Err(e) = spawned {
+        log(&format!("Aero: the glass's thread could not start ({e}); the glass is read at each paint"));
+    }
+}
+
+/// This thread's magnifiers go, made again at their next read.
+fn forget_readers() {
+    let mut m = MAGNIFIER.get();
+    for r in &mut m.readers {
+        if !r.mag.is_null() {
+            // SAFETY: this thread's own magnifier.
+            unsafe { DestroyWindow(r.mag) };
+        }
+        *r = NO_READER;
+    }
+    MAGNIFIER.set(m);
 }
 
 /// The glass behind `r` (screen pixels: a preview's frame) on `monitor`, the bar `bar` and the
@@ -303,18 +401,6 @@ pub fn bare_glass_at(bar: HWND, r: Rect, monitor: &RECT, color: Colorization, cl
     }
     let at = reach(r, rect(monitor));
     Some(glass::glass(&behind(bar, at)?, r.x - at.x, r.y - at.y, r.w, r.h, &color))
-}
-
-/// Whether the screen behind the bar window `hwnd` changed since the glass was made.
-pub fn changed(hwnd: HWND, b: &mut Backdrop, monitor: &RECT) -> bool {
-    match behind(hwnd, reach(b.bar, rect(monitor))) {
-        Some(now) if now != b.around => {
-            b.around = now;
-            b.fresh = false;
-            true
-        }
-        _ => false,
-    }
 }
 
 #[cfg(test)]
@@ -348,5 +434,28 @@ mod tests {
         }
         // SAFETY: ours.
         unsafe { DestroyWindow(bar) };
+    }
+
+    /// The watcher reads on its own thread while the bar's thread reads too: each gets its own
+    /// picture back.
+    #[test]
+    fn two_threads_read_at_once() {
+        let read = |r: Rect| {
+            move || {
+                let stat = wide("Static");
+                // SAFETY: a window of ours, never shown, stands for the bar.
+                let bar = unsafe {
+                    CreateWindowExW(WS_EX_TOOLWINDOW, stat.as_ptr(), null(), WS_POPUP, 0, 0, 10, 10, null_mut(), null_mut(), GetModuleHandleW(null()), null())
+                };
+                // No magnifier where no desktop shows (a service's session): nothing to try.
+                let all = behind(bar, r).is_none() || (0..10).all(|_| behind(bar, r).is_some_and(|fb| (fb.width, fb.height) == (r.w, r.h)));
+                // SAFETY: ours.
+                unsafe { DestroyWindow(bar) };
+                all
+            }
+        };
+        let other = std::thread::spawn(read(Rect::new(0, 0, 300, 47)));
+        assert!(read(Rect::new(0, 0, 200, 30))());
+        assert!(other.join().unwrap());
     }
 }

@@ -2641,8 +2641,7 @@ fn shown_picture(app: &mut crate::bar::App, hwnd: HWND) -> Option<(Rect, Framebu
             bevel_core::seven_start::cross_fade(old, old_cov, &mut picture, &mut coverage, bevel_core::seven_start::switch_fade(ms));
         } else {
             popup.fade = None;
-            // SAFETY: our own window's timer.
-            unsafe { KillTimer(hwnd, FADE_TIMER) };
+            crate::frame::stop(hwnd, FADE_TIMER);
         }
     }
     Some((rect, picture, coverage))
@@ -2658,8 +2657,7 @@ fn start_fade(level: usize) {
     })
     .flatten();
     if let Some(hwnd) = hwnd {
-        // SAFETY: a timer on our own window.
-        unsafe { SetTimer(hwnd, FADE_TIMER, 15, None) };
+        crate::frame::start(hwnd, FADE_TIMER);
     }
 }
 

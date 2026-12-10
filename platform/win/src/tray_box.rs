@@ -31,8 +31,8 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetForegroundWindow, HWND_TOPMOST, IsWindow, KillTimer,
-    SW_SHOW, SWP_NOACTIVATE, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetForegroundWindow, HWND_TOPMOST, IsWindow,
+    SW_SHOW, SWP_NOACTIVATE, SetForegroundWindow, SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE,
     WM_CAPTURECHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
     WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -79,7 +79,6 @@ struct Aero {
 
 /// The box's fade timer, and its tick (the bar's).
 const GLOW: usize = 1;
-const MOTION_MS: u32 = 15;
 
 thread_local! {
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
@@ -393,13 +392,10 @@ fn glow_step(hwnd: HWND, started: bool) {
         bevel_core::seven_bar::step_glow(&mut o.glow, pointer, ms)
     })
     .unwrap_or(false);
-    // SAFETY: our own window and timer (setting it again only restarts its count).
-    unsafe {
-        if moving {
-            SetTimer(hwnd, GLOW, MOTION_MS, None);
-        } else {
-            KillTimer(hwnd, GLOW);
-        }
+    if moving {
+        crate::frame::start(hwnd, GLOW);
+    } else {
+        crate::frame::stop(hwnd, GLOW);
     }
     repaint(hwnd);
 }

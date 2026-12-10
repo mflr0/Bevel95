@@ -162,6 +162,12 @@ mod idle {
                 KillTimer(bar, super::TICK);
             }
         }
+        // The glass rests too; the paint that follows sets it reading again.
+        if runs {
+            super::repaint();
+        } else {
+            crate::glass::unwatch();
+        }
         log(if runs { "the bar's tick runs again (the screen is on and the session unlocked)" } else { "the bar's tick rests (the screen is off or the session locked)" });
         true
     }
@@ -359,18 +365,17 @@ const HIDDEN_ROWS: i32 = 2;
 /// Timers that show a tooltip once the pointer has rested, and take it away again.
 const TIP_SHOW: usize = 3;
 const TIP_HIDE: usize = 4;
-/// The timer that repaints the task buttons while one is dragged or they slide (and only
-/// then), and its step: 15 ms, about one frame of a 60 Hz screen (Windows rounds it up to its
-/// timer's pace, 15.6 ms unless a program asked for finer). The pointer's moves are painted
-/// as they come besides (`tasks::Motion`; "Task buttons: grouping and dragging" in decisions.md).
+/// The frame clock's step that repaints the task buttons while one is dragged or they slide (and
+/// only then: `frame`). The pointer's moves are painted as they come besides (`tasks::Motion`;
+/// "Task buttons: grouping and dragging" in decisions.md).
 const MOTION: usize = 5;
+/// The classic dialogs' gray fade's timer step (`dialogs`): about one frame of a 60 Hz screen.
 pub(crate) const MOTION_MS: u32 = 15;
-/// Aero's glass is read again at about a 60 Hz screen's pace while the screen behind the bar
-/// moves (a window dragged behind it, as Windows 7's DWM followed it), and rests on the tick once
-/// it stayed still for `GLASS_STILL` reads.
-const GLASS: usize = 6;
-const GLASS_MS: u32 = 15;
-const GLASS_STILL: u32 = 30;
+/// The frame clock's step of Aero Peek's fade (`peek::fade_step`).
+pub(crate) const PEEK_FADE: usize = 9;
+/// The frame clock's step of a program's marquee and flash on its button (`progress::moving`):
+/// the marquee crosses the button in 1.5 s, 8 px a step on the tick.
+const PROGRESS: usize = 10;
 /// The timer that moves the 7 style's parts lighting up or going out under the pointer
 /// (`seven_bar::step_glow`), at the motion timer's pace, and only while one moves.
 const GLOW: usize = 7;
@@ -542,7 +547,6 @@ pub struct App {
     pub seven_color: bevel_core::seven::glass::Colorization,
     pub seven_transparency: bool,
     /// Aero's glass behind the bar, as last made.
-    backdrop: Option<crate::glass::Backdrop>,
     /// Windows XP above size 1 drawn from Bevel95's own 4x masters (`xp_drawn`; brief 121).
     pub xp_upscaled: bool,
     /// Quick Launch: whether it shows, its icons, the one under the pointer and the one held down.
@@ -1220,7 +1224,6 @@ pub fn run() -> u32 {
             seven_aero: settings.seven_aero,
             seven_color: settings.seven_color,
             seven_transparency: settings.seven_transparency,
-            backdrop: None,
             xp_upscaled: settings.xp_upscaled,
             ql: quick_launch::State::new(settings.quick_launch),
             shown_px: 0,
@@ -1329,6 +1332,7 @@ pub fn run() -> u32 {
         log_win32("SetTimer");
     }
     idle::watch(bar);
+    crate::glass::watch();
     // Windows' list of apps is read right away, on a thread of its own, so the Start menu and
     // the icons read ahead (3 s from now) have its Store-style apps.
     apps::refresh();
@@ -1355,6 +1359,9 @@ pub fn run() -> u32 {
     // SAFETY: the standard message loop.
     unsafe {
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.message == WM_TIMER {
+                crate::frame::took(msg.hwnd, msg.wParam);
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -2091,9 +2098,9 @@ fn glow_step(bar: HWND, started: bool) {
     // SAFETY: our own window and timer (setting it again only restarts its count).
     unsafe {
         if moving {
-            SetTimer(bar, GLOW, MOTION_MS, None);
+            crate::frame::start(bar, GLOW);
         } else {
-            KillTimer(bar, GLOW);
+            crate::frame::stop(bar, GLOW);
         }
         if !started {
             InvalidateRect(bar, null(), 0);
@@ -3262,10 +3269,7 @@ fn start_motion(bar: HWND) {
         begins
     });
     if begins.unwrap_or(false) {
-        // SAFETY: our own window.
-        if unsafe { SetTimer(bar, MOTION, MOTION_MS, None) } == 0 {
-            log_win32("SetTimer (task buttons' motion)");
-        }
+        crate::frame::start(bar, MOTION);
     }
 }
 
@@ -3287,8 +3291,7 @@ fn motion_step(bar: HWND) {
     })
     .flatten();
     if let Some((since, frames, steps)) = at_rest {
-        // SAFETY: our own window.
-        unsafe { KillTimer(bar, MOTION) };
+        crate::frame::stop(bar, MOTION);
         log(&format!(
             "task buttons: a drag and its slides painted {frames} frames in {} ms ({steps} timer steps)",
             since.elapsed().as_millis()
@@ -3890,27 +3893,6 @@ fn look_after_start(bar: HWND, second: bool) {
     }
 }
 
-/// Aero: the glass is made again once the screen behind the bar changed; then it is read every
-/// `GLASS_MS` until it stays still.
-fn glass_step(bar: HWND) {
-    static STILL: AtomicU32 = AtomicU32::new(0);
-    let changed = with_app(|app| {
-        let monitor = app.monitor;
-        app.aero_glass() && app.backdrop.as_mut().is_some_and(|b| crate::glass::changed(bar, b, &monitor))
-    })
-    .unwrap_or(false);
-    // SAFETY: our own window and timer.
-    unsafe {
-        if changed {
-            STILL.store(0, Ordering::SeqCst);
-            repaint();
-            SetTimer(bar, GLASS, GLASS_MS, None);
-        } else if STILL.fetch_add(1, Ordering::SeqCst) + 1 == GLASS_STILL {
-            KillTimer(bar, GLASS);
-        }
-    }
-}
-
 fn tick(bar: HWND) {
     // Bevel95's own window resources: logged every ten minutes, warned about past 2,000.
     bevel_winkit::log::watch_gui_resources();
@@ -3919,7 +3901,6 @@ fn tick(bar: HWND) {
     if with_app(|app| app.xp_tray_wake.is_some_and(|w| Instant::now() >= w) && std::mem::take(&mut app.xp_tray_wake).is_some()).unwrap_or(false) {
         repaint();
     }
-    glass_step(bar);
     let Some((ours, ending, monitor, dpi, clock_changed, ticks, last_front)) = with_app(|app| {
         let now = clock_text(app.clock_offset);
         let changed = now != app.clock;
@@ -4030,9 +4011,9 @@ fn tick(bar: HWND) {
     if options.auto_hide && !fullscreen {
         auto_hide_tick(bar);
     }
-    // A program's marquee (indeterminate progress) moves.
+    // A program's marquee (indeterminate progress) or flash moves.
     if crate::progress::moving() {
-        repaint();
+        crate::frame::start(bar, PROGRESS);
     }
     // The screen's work area against the bar's strip: half a second after every change of the
     // bar's place, else every 3 s (`bevel_core::bar_place`).
@@ -4473,8 +4454,7 @@ fn paint_bar(bar: HWND) {
                 app.motion.slide_ms = tasks::SEVEN_SLIDE_MS;
                 if app.motion_on.is_none() {
                     app.motion_on = Some((Instant::now(), 0, 0));
-                    // SAFETY: our own window and timer.
-                    unsafe { SetTimer(bar, MOTION, MOTION_MS, None) };
+                    crate::frame::start(bar, MOTION);
                 }
             }
             let ids = &app.seven_ids;
@@ -4490,9 +4470,9 @@ fn paint_bar(bar: HWND) {
             }
         }
         state.seven_glass = if app.aero_glass() {
-            crate::glass::glass_for(bar, &app.placed, &app.monitor, app.seven_color, app.seven_transparency, &mut app.backdrop)
+            crate::glass::glass_for(bar, &app.placed, &app.monitor, app.seven_color, app.seven_transparency)
         } else {
-            app.backdrop = None;
+            crate::glass::unwatch();
             None
         };
         if let Some((_, frames, _)) = app.motion_on.as_mut() {
@@ -5425,7 +5405,7 @@ fn on_destroy(bar: HWND) {
         KillTimer(bar, SLIDE);
         KillTimer(bar, TIP_SHOW);
         KillTimer(bar, TIP_HIDE);
-        KillTimer(bar, MOTION);
+        crate::frame::stop(bar, MOTION);
         UnregisterHotKey(bar, HOTKEY_TOGGLE);
         if DESKTOP_KEY.swap(false, Ordering::SeqCst) {
             UnregisterHotKey(bar, HOTKEY_DESKTOP);
@@ -5468,7 +5448,10 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
         WM_ERASEBKGND => return 1,
         WM_PAINT => {
+            static PAINTS: std::sync::Mutex<crate::frame::Times> = std::sync::Mutex::new(crate::frame::Times::new("the bar's paints"));
+            let began = Instant::now();
             paint_bar(bar);
+            PAINTS.lock().unwrap_or_else(|e| e.into_inner()).add(began.elapsed());
             return 0;
         }
         WM_REPAINT => {
@@ -5479,10 +5462,6 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_TIMER if wparam == TICK => {
             tick(bar);
             show_settings_notice();
-            return 0;
-        }
-        WM_TIMER if wparam == GLASS => {
-            glass_step(bar);
             return 0;
         }
         WM_TIMER if wparam == SLIDE => {
@@ -5497,8 +5476,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_TIMER if wparam == LAUNCH => {
             // The feedback is over once the paint found its slot taken by a window, or its time up.
             if with_app(|app| app.seven_launch.is_none()).unwrap_or(true) {
-                // SAFETY: our own window and timer.
-                unsafe { KillTimer(bar, LAUNCH) };
+                crate::frame::stop(bar, LAUNCH);
             }
             // SAFETY: our own window.
             unsafe { InvalidateRect(bar, null(), 0) };
@@ -5506,6 +5484,18 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_TIMER if wparam == GLOW => {
             glow_step(bar, false);
+            return 0;
+        }
+        WM_TIMER if wparam == PROGRESS => {
+            if crate::progress::moving() {
+                repaint();
+            } else {
+                crate::frame::stop(bar, PROGRESS);
+            }
+            return 0;
+        }
+        WM_TIMER if wparam == PEEK_FADE => {
+            crate::peek::fade_step();
             return 0;
         }
         WM_TIMER if wparam == MOTION => {
@@ -5869,8 +5859,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if over && pinned_start_due(&link, std::time::Instant::now()) {
                     window_list::launch(&link);
                     with_app(|app| app.seven_launch = Some((link, Instant::now())));
-                    // SAFETY: our own window and timer.
-                    unsafe { SetTimer(bar, LAUNCH, MOTION_MS, None) };
+                    crate::frame::start(bar, LAUNCH);
                 }
                 return 0;
             }
@@ -6328,6 +6317,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         // A program's progress on its button (ITaskbarList3, through our stand-in tray).
         _ if crate::progress::message(msg, wparam, lparam) => {
             repaint();
+            crate::frame::start(bar, PROGRESS);
             return 0;
         }
         _ if msg != 0 && msg == SHELL_HOOK.load(Ordering::SeqCst) => {
@@ -6337,11 +6327,13 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                     with_app(|app| app.flashing.insert(id));
                     crate::progress::flash_heard(id, Some(true));
                     repaint();
+                    crate::frame::start(bar, PROGRESS);
                 }
                 // Its title or icon changed: read the icon again (a flash's off half too).
                 HSHELL_REDRAW => {
                     with_app(|app| app.icons.remove(&id));
                     crate::progress::flash_heard(id, Some(false));
+                    crate::frame::start(bar, PROGRESS);
                 }
                 HSHELL_WINDOWACTIVATED | HSHELL_RUDEAPPACTIVATED => {
                     with_app(|app| app.flashing.remove(&id));

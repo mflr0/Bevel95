@@ -254,7 +254,7 @@ fn open(task: usize, windows: Vec<HWND>, faded: bool) -> bool {
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         if faded {
-            SetTimer(hwnd, FADE, crate::bar::MOTION_MS, None);
+            crate::frame::start(hwnd, FADE);
         }
     }
     true
@@ -291,8 +291,7 @@ fn slide_to(task: usize) {
         s.open = Some(o);
     });
     paint(hwnd);
-    // SAFETY: our own window's timer.
-    unsafe { SetTimer(hwnd, SLIDE, crate::bar::MOTION_MS, None) };
+    crate::frame::start(hwnd, SLIDE);
 }
 
 /// The previews of `windows` (task button `task`'s) laid out and their thumbnails made, shown at
@@ -395,9 +394,9 @@ pub fn close() {
     unsafe {
         KillTimer(hwnd, SHOW);
         KillTimer(hwnd, HIDE);
-        KillTimer(hwnd, FADE);
+        crate::frame::stop(hwnd, FADE);
         KillTimer(hwnd, SWITCH);
-        KillTimer(hwnd, SLIDE);
+        crate::frame::stop(hwnd, SLIDE);
         if let Some(o) = open {
             unregister(&o.thumbs);
             if let Some(slide) = &o.slide {
@@ -503,8 +502,7 @@ fn fade_step(hwnd: HWND) {
         Some((alpha, if o.fading_out { alpha == 0 } else { alpha == 255 }, o.fading_out, o.slide.is_some() || o.regroup.is_some()))
     });
     let Some((alpha, done, out, moving)) = step else {
-        // SAFETY: our own window's timer.
-        unsafe { KillTimer(hwnd, FADE) };
+        crate::frame::stop(hwnd, FADE);
         return;
     };
     if done && out {
@@ -516,8 +514,7 @@ fn fade_step(hwnd: HWND) {
         set_alpha(hwnd, alpha);
     }
     if done {
-        // SAFETY: our own window's timer.
-        unsafe { KillTimer(hwnd, FADE) };
+        crate::frame::stop(hwnd, FADE);
     }
 }
 
@@ -649,8 +646,7 @@ pub fn windows_changed() {
     o.regroup = Some((from, was, Instant::now()));
     STATE.with(|s| s.borrow_mut().open = Some(o));
     paint(hwnd);
-    // SAFETY: our own window's timer.
-    unsafe { SetTimer(hwnd, SLIDE, crate::bar::MOTION_MS, None) };
+    crate::frame::start(hwnd, SLIDE);
 }
 
 /// The previews' window procedure.
@@ -670,7 +666,7 @@ pub unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
             // SAFETY: our own window's timers.
             unsafe {
                 KillTimer(hwnd, HIDE);
-                SetTimer(hwnd, FADE, crate::bar::MOTION_MS, None);
+                crate::frame::start(hwnd, FADE);
             }
             STATE.with(|s| {
                 if let Some(o) = s.borrow_mut().open.as_mut() {
@@ -711,14 +707,10 @@ pub unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
             match ended {
                 Some(Some(old)) => {
                     unregister(&old.thumbs);
-                    // SAFETY: our own window's timer.
-                    unsafe { KillTimer(hwnd, SLIDE) };
+                    crate::frame::stop(hwnd, SLIDE);
                 }
                 Some(None) => {}
-                // SAFETY: our own window's timer.
-                None => unsafe {
-                    KillTimer(hwnd, SLIDE);
-                },
+                None => crate::frame::stop(hwnd, SLIDE),
             }
             paint(hwnd);
             return 0;
