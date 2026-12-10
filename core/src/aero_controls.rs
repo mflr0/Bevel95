@@ -119,7 +119,14 @@ pub const TABLE: [Row; 6] = [PUSH_BUTTON, CHECK_BOX, RADIO_BUTTON, GROUP_BOX, DR
 pub const FOCUS_INSET: i32 = 3;
 
 fn lay(fb: &mut Framebuffer, row: &Row, state: i32, r: Rect) {
-    crate::xp::paint_part(fb, &row.picture(), row.states, state, row.margins, r, row.tile);
+    lay_fading(fb, row, state, r, None);
+}
+
+/// `lay`, cross-fading from what the part showed when its state changed (`aero_motion`); `pulse`:
+/// the state the default button pulses towards.
+fn lay_fading(fb: &mut Framebuffer, row: &Row, state: i32, r: Rect, pulse: Option<i32>) {
+    let picture = row.picture();
+    crate::aero_motion::fade(fb, row.name, state, r, pulse, |fb, s| crate::xp::paint_part(fb, &picture, row.states, s, row.margins, r, row.tile));
 }
 
 /// A push button over `r`: its state (the default button's blue rim at rest), the label centred,
@@ -130,7 +137,8 @@ pub fn push_button(fb: &mut Framebuffer, font: &Font, r: Rect, label: &str, defa
         State::Normal if default => 4,
         s => s as i32,
     };
-    lay(fb, &PUSH_BUTTON, state, r);
+    // The default button at rest pulses towards its next state (PBS_DEFAULTED_ANIMATING).
+    lay_fading(fb, &PUSH_BUTTON, state, r, (state == 4).then_some(5));
     let w = font.measure_label(label);
     let at = (r.x + (r.w - w) / 2, r.y + (r.h - font.height) / 2);
     font.draw_label(fb, at, label, i32::MAX, if enabled { TEXT } else { BUTTON_DISABLED_TEXT }, keys);

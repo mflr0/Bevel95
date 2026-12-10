@@ -2549,12 +2549,23 @@ pub struct PropertiesWindow {
     /// classic picture's client then sits `aero_controls::OFFSET` further in; `layout` stays the
     /// classic one and points are moved in and out of it here.
     pub seven: Option<crate::aero_controls::Glass>,
+    /// Under the 7 style, its controls' fades (`aero_motion`): the host starts the clock
+    /// (`Motion::started`) and paints again while `animating`.
+    pub motion: std::cell::RefCell<crate::aero_motion::Motion>,
+    /// Windows 7's frame as last painted, and what it was painted for (its glass and the X's
+    /// state): a fade paints the frame again only when one of those changed.
+    frame: std::cell::RefCell<Option<(crate::aero_controls::Glass, i32, Framebuffer)>>,
 }
 
 impl PropertiesWindow {
     pub fn new(props: Properties, fonts: &Fonts) -> PropertiesWindow {
         let layout = layout(&props, fonts);
-        PropertiesWindow { props, layout, seven: None }
+        PropertiesWindow { props, layout, seven: None, motion: Default::default(), frame: Default::default() }
+    }
+
+    /// Whether a control is fading or the default button pulsing (the host paints again soon).
+    pub fn animating(&self) -> bool {
+        self.seven.is_some() && self.motion.borrow().busy()
     }
 
     /// How far the classic picture is moved in the window.
@@ -2617,17 +2628,34 @@ impl kit::Form for PropertiesWindow {
         let (dx, dy) = self.shift();
         let mut classic = Framebuffer::new(self.layout.width, self.layout.height, 0);
         let hot = crate::luna_controls::hot().map(|(x, y)| (x - dx, y - dy));
-        crate::luna_controls::with_hot(hot, || paint(&mut classic, theme, fonts, &self.props, &self.layout));
+        let mut paint_classic = || crate::luna_controls::with_hot(hot, || paint(&mut classic, theme, fonts, &self.props, &self.layout));
+        {
+            let mut motion = self.motion.borrow_mut();
+            match motion.since.map(|t| t.elapsed().as_millis() as u64) {
+                Some(now) => crate::aero_motion::with_motion(&mut motion, now, self.props.page as u64, glass.active, paint_classic),
+                None => paint_classic(),
+            }
+        }
+        let held = |part: Part| self.props.pressed == Some(part);
+        let close = crate::aero_controls::close_button(fb.width, glass.basic);
+        // The X's look: normal, hot, held (the frame's only part that follows the pointer).
+        let x = if crate::luna_controls::is_hot(close) { 1 + i32::from(held(Part::TitleClose)) } else { 0 };
+        let mut kept = self.frame.borrow_mut();
+        match kept.as_ref() {
+            Some((g, kx, framed)) if g == glass && *kx == x && (framed.width, framed.height) == (fb.width, fb.height) => fb.blit(framed, 0, 0),
+            _ => {
+                crate::aero_controls::frame(fb, glass, self.layout.title, (close, held(Part::TitleClose)));
+                crate::aero_controls::sheet_icon(fb, glass);
+                *kept = Some((glass.clone(), x, fb.clone()));
+            }
+        }
+        // The client over it (the frame leaves the client as it was).
         let inside = crate::aero_controls::client(fb.width, fb.height);
         for y in inside.y..inside.bottom() {
             for x in inside.x..inside.right() {
                 fb.set(x, y, classic.get(x - dx, y - dy));
             }
         }
-        let held = |part: Part| self.props.pressed == Some(part);
-        let close = crate::aero_controls::close_button(fb.width, glass.basic);
-        crate::aero_controls::frame(fb, glass, self.layout.title, (close, held(Part::TitleClose)));
-        crate::aero_controls::sheet_icon(fb, glass);
     }
     fn set_screen(&mut self, x: i32, y: i32) {
         self.props.screen = (x, y);

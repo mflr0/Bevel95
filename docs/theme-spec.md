@@ -3043,7 +3043,7 @@ kit windows keep the bar's look.
   inside. Hot states follow the pointer as under XP.
 - **Frame, Aero**: DWM's frame (`seven::flyout::paint_around`, the flyouts' measured nine-grid, round the client
   rather than the frame's inside so the caption is glass too) over the glass behind the window
-  (`platform/win/src/glass.rs` `bare_glass_at`, read when the window opens and after each move; Enable
+  (`platform/win/src/glass.rs`, read when the window opens; then followed, see Motion below; Enable
   transparency cleared: one colour); the caption (rows 6 to 27) is glass as the frame's side is below its corner,
   with the side's glow and the reflection, the top's two inner lines then just above the client (matched to 1 level
   over the VM's own desktop); the title in Segoe UI 9 pt ClearType black (the VM's GDI letters,
@@ -3075,6 +3075,30 @@ kit windows keep the bar's look.
 - **Scroll bar** (`scroll_bar`, ScrollBar parts 1 with glyph image 718, 3 with gripper 9, and track 6): exact
   on the VM's Customize Start Menu list at 17 wide; Bevel95's bars are 16 wide, so the pictures' middle column
   is left out (PROVISIONAL).
+- **Motion** (measured 2026-12-10 on the VM clone's Taskbar and Start Menu Properties at 96 DPI, films of
+  full-screen frames at about 30 a second; `core/src/aero_motion.rs`): Windows 7's controls cross-fade, linearly,
+  from what they showed to their new state's picture (uxtheme's buffered-paint animations), over the time
+  aero.msstyles gives for that pair of states: its TRANSITIONDURATIONS (TMT 6000, an INTLIST: the number of
+  states, then milliseconds from each state, row, to each state, column), read as data from the VARIANT NORMAL
+  table. Button part 1 (push button; normal, hot, pressed, disabled, defaulted, defaulted animating):
+  normal to hot 225, hot to normal 1000, to pressed 150, pressed to normal or hot 225, disabled to normal 375,
+  defaulted to hot 225, hot to defaulted 1000, defaulted to defaulted animating 1000. Part 2 (radio button):
+  hover 225 both ways, pressed 150 or 225, checking at once (unchecked pressed to checked hot 0), the
+  unchecked one fading 225. Part 3 (check box): hover 225, pressed 100, checked 100 (unchecked pressed to
+  checked hot). ComboBox part 0 (the drop-down list's): 225 in, 635 out, 150 pressed. Filmed: the push button
+  in about 225 and out about 1000 (16 even steps), the check box pressed and checked in about 100 each, the
+  drop-down list in 225 and out about 640. The default button at rest pulses between its state and the next,
+  1000 ms each way (linear; 2 seconds round, filmed), while its window is in front. The tabs change at once
+  (filmed: in and out the same frame; their theme data says 750 ms for every pair, which the tab control does
+  not use). Not faded (no durations, or not filmed): the group box, the scroll bar, the caption's X (DWM's own
+  fade, not measured). A change during a fade starts again from what shows then; the button's label is drawn
+  over the fade, not in it. Bevel95 paints a frame every 15 ms while anything fades or the default button
+  pulses (about 1 ms a paint at 96 DPI with the frame kept: `PropertiesWindow` paints DWM's frame again only
+  when its glass or the X changes), and not otherwise.
+- **The glass follows** (`platform/win/src/properties_window.rs`): the screen behind the window is read every
+  250 ms, and every 15 ms from when the window moves or that screen changes until it has stayed the same for
+  30 reads; the glass is blurred again only when it differs (as the bar's own glass, `GLASS_MS`). Dragged, the
+  frame's glass follows at that pace.
 - Other sizes: drawn at 96 DPI and enlarged with the window, as XP's skin is.
 - **Compared** (`core/tests/seven_sheets.rs`, ignored tests `compare_windows_7s_taskbar_page` with `VM_PAGE`
   and `VM_MODE`, and `compare_windows_7s_scroll_bar`: Windows 7's pages drawn with these painters at the VM's
@@ -3085,8 +3109,9 @@ kit windows keep the bar's look.
   whole-pixel captures; the glow's corners) and 1 to 3 levels in the side glow.
 - PROVISIONAL: the Aero frame when not in front (paler glass, a channel fit: Windows 7's inactive frame is not
   the active one's glass with other balances, nor an affine of it; still far off); the Toolbars page (its tree
-  view) not compared; other DPIs enlarge the 96-DPI pictures; the glass is not read while the window is
-  dragged.
+  view) not compared; other DPIs enlarge the 96-DPI pictures; the fades' frames are 15 ms timer ticks (Windows 7's
+  own steps came at about 16 a second on the VM, which may be the VM's own pace); the radio button's and the
+  combo's pressed durations taken from the theme, not filmed; the pulse's phase starts when the window opens.
 
 ## Windows 7's ClearType blend (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/cleartype.rs`)
 
