@@ -286,6 +286,12 @@ pub trait Form {
     fn drop_rect(&self) -> Option<Rect> {
         None
     }
+    /// The window's rows whose ends are cut off (Windows 7's round frame corners), as (row, first
+    /// column shown, last column shown + 1) in 1x pixels of the form: the host shapes the window to
+    /// them. Empty (the default): a plain rectangle.
+    fn cut_rows(&self) -> Vec<(i32, i32, i32)> {
+        Vec::new()
+    }
     /// Paints that list into `fb`, which is its size.
     fn paint_drop(&self, _fb: &mut Framebuffer, _theme: &Theme, _fonts: &Fonts) {}
 

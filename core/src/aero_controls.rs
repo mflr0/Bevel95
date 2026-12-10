@@ -165,6 +165,15 @@ pub fn focus(fb: &mut Framebuffer, r: Rect) {
     }
 }
 
+/// Runs `f` (a box's painting at `at`) lit as Windows 7 lights a check box or radio button: hot
+/// while the pointer is anywhere on the control's `area`, its label too (measured on the VM).
+pub fn lit_by<R>(area: Option<Rect>, at: (i32, i32), f: impl FnOnce() -> R) -> R {
+    match area {
+        Some(a) => crate::luna_controls::with_hot(is_hot(a).then_some(at), f),
+        None => f(),
+    }
+}
+
 /// A check box's 13-pixel picture at (x, y): unchecked or checked, each normal, hot, pressed,
 /// disabled.
 pub fn check_box(fb: &mut Framebuffer, x: i32, y: i32, checked: bool, pressed: bool, enabled: bool) {
@@ -334,18 +343,38 @@ pub fn frame(fb: &mut Framebuffer, glass: &Glass, title: &str, close: (Rect, boo
     caption_title(fb, font, title, (TITLE_X, TITLE_Y));
     let (r, held) = close;
     let state = if held && is_hot(r) { 2 } else { i32::from(is_hot(r)) };
-    if state == 1 {
+    let row = if glass.active { &CLOSE } else { &CLOSE_INACTIVE };
+    // DWM fades the X, its glow and all (`aero_motion`).
+    crate::aero_motion::fade(fb, "caption close", state, Rect::new(r.x - 9, r.y - 8, r.w + 18, r.h + 15), None, |fb, s| close_x(fb, row, r, s));
+}
+
+/// The caption's X over `r` in `state` (normal, hot, pressed) with its glow while hot.
+fn close_x(fb: &mut Framebuffer, row: &Row, r: Rect, state: i32) {
+    // The picture keeps a padding column left and right and a row below, and its first row lies
+    // under the frame's top line: DWM shows it clipped to the button below that line (the VM at 96
+    // DPI, 2026-12-10: row 0 is the frame's dark line, rows 1 on the picture's).
+    // The glow under the button, hot and held (the VM's X matched within 7 levels on average
+    // both ways, its top line the glow over the frame's).
+    if state != 0 {
         lay(fb, &CLOSE_GLOW, 0, Rect::new(r.x - 9, r.y - 8, r.w + 18, r.h + 15));
     }
-    // The picture keeps a padding column left and right and a row below: DWM shows it clipped
-    // to the button (measured: its rows and its right edge fall where the picture's do).
-    let outside: Vec<(i32, i32, u32)> =
-        (r.y..=r.bottom()).flat_map(|y| (r.x - 1..=r.right()).map(move |x| (x, y))).filter(|&(x, y)| !r.contains(x, y)).map(|(x, y)| (x, y, fb.get(x, y))).collect();
-    lay(fb, if glass.active { &CLOSE } else { &CLOSE_INACTIVE }, state, Rect::new(r.x - 1, r.y, r.w + 2, r.h + 1));
+    let outside: Vec<(i32, i32, u32)> = (r.y..=r.bottom())
+        .flat_map(|y| (r.x - 1..=r.right()).map(move |x| (x, y)))
+        .filter(|&(x, y)| !r.contains(x, y) || y == r.y)
+        .map(|(x, y)| (x, y, fb.get(x, y)))
+        .collect();
+    lay(fb, row, state, Rect::new(r.x - 1, r.y, r.w + 2, r.h + 1));
     for (x, y, c) in outside {
         fb.set(x, y, c);
     }
-    lay(fb, &CLOSE_GLYPH, state, Rect::new(r.x + 19, r.y + 3, CLOSE_GLYPH.width, CLOSE_GLYPH.picture().height / CLOSE_GLYPH.states));
+    // The glyph's picture repeats its outer columns: DWM shows its 11 middle ones (the VM at 96
+    // DPI, 2026-12-10: the X's ink from column 20 to 30 of the button).
+    let g = Rect::new(r.x + 19, r.y + 3, CLOSE_GLYPH.width, CLOSE_GLYPH.picture().height / CLOSE_GLYPH.states);
+    let edges: Vec<(i32, i32, u32)> = (g.y..g.bottom()).flat_map(|y| [(g.x, y), (g.right() - 1, y)]).map(|(x, y)| (x, y, fb.get(x, y))).collect();
+    lay(fb, &CLOSE_GLYPH, state, g);
+    for (x, y, c) in edges {
+        fb.set(x, y, c);
+    }
 }
 
 /// A window's frame when it is not in front: its active glass made paler, channel by channel (fitted

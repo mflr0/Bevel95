@@ -57,8 +57,15 @@ impl Hosted for KeyHost {
             Part::Hide | Part::Field => {}
             // shortcut: Cancel while connecting leaves the attempt running (its profile is removed
             // if it fails); upgrade with WlanDisconnect when Windows 7's cancel is measured.
-            Part::Cancel | Part::Close => kit::close::<KeyHost>(),
+            Part::Cancel | Part::Close => crate::window_anim::close::<KeyHost>(true),
         }
+    }
+    /// Opens and closes as Windows 7's windows did (`window_anim`).
+    fn created(hwnd: windows_sys::Win32::Foundation::HWND) {
+        crate::window_anim::opened::<KeyHost>(hwnd, true);
+    }
+    fn request_close() {
+        crate::window_anim::close::<KeyHost>(true);
     }
     fn timers() -> &'static [(usize, u32)] {
         &[(ANSWERED, 250)]

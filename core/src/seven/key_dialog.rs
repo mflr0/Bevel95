@@ -201,7 +201,8 @@ impl Form for KeyDialog {
             let focused = self.focus == Part::Field;
             crate::edit::paint_line(fb, font, &self.shown(), f.x + 3, f.y + (f.h - font.height) / 2, f.w - 6, focused, true, &theme.colors);
             let r = l.hide;
-            aero_controls::check_box(fb, r.x, r.y + (r.h - 13) / 2, self.hide, self.pressed == Some(Part::Hide), true);
+            let at = (r.x, r.y + (r.h - 13) / 2);
+            aero_controls::lit_by(Some(r), at, || aero_controls::check_box(fb, at.0, at.1, self.hide, self.pressed == Some(Part::Hide), true));
             font.draw_label(fb, (r.x + 16, r.y + (r.h - font.height) / 2), HIDE, i32::MAX, aero_controls::TEXT, self.keys);
             if self.focus == Part::Hide && self.keys {
                 let label = Rect::new(r.x + 15, r.y + (r.h - font.height) / 2, font.measure_label(HIDE) + 2, font.height);

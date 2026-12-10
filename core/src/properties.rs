@@ -2143,7 +2143,8 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
     let check = |fb: &mut Framebuffer, part: Part, x: i32, y: i32| {
         let Part::Check(ch) = part else { return };
         let enabled = p.enabled(part);
-        check_box(fb, c, x, y, p.is_checked(ch) && enabled, held(part), enabled);
+        let area = l.rect(part).filter(|_| c.aero);
+        crate::aero_controls::lit_by(area, (x, y), || check_box(fb, c, x, y, p.is_checked(ch) && enabled, held(part), enabled));
         let label = check_label(ch);
         let tx = x + CHECK_TEXT_X + dialog::label_dx(c);
         if enabled {
@@ -2165,7 +2166,9 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
         }
     };
     let option = |fb: &mut Framebuffer, part: Part, on: bool, x: i32, y: i32| {
-        let rows: &[&str] = if dialog::luna_option(fb, c, x, y + 2, on, held(part), p.enabled(part)) {
+        let area = l.rect(part).filter(|_| c.aero);
+        let drawn = crate::aero_controls::lit_by(area, (x, y + 2), || dialog::luna_option(fb, c, x, y + 2, on, held(part), p.enabled(part)));
+        let rows: &[&str] = if drawn {
             &[]
         } else if on {
             OPTION_ON
@@ -2628,25 +2631,29 @@ impl kit::Form for PropertiesWindow {
         let (dx, dy) = self.shift();
         let mut classic = Framebuffer::new(self.layout.width, self.layout.height, 0);
         let hot = crate::luna_controls::hot().map(|(x, y)| (x - dx, y - dy));
-        let mut paint_classic = || crate::luna_controls::with_hot(hot, || paint(&mut classic, theme, fonts, &self.props, &self.layout));
-        {
-            let mut motion = self.motion.borrow_mut();
-            match motion.since.map(|t| t.elapsed().as_millis() as u64) {
-                Some(now) => crate::aero_motion::with_motion(&mut motion, now, self.props.page as u64, glass.active, paint_classic),
-                None => paint_classic(),
-            }
-        }
         let held = |part: Part| self.props.pressed == Some(part);
         let close = crate::aero_controls::close_button(fb.width, glass.basic);
         // The X's look: normal, hot, held (the frame's only part that follows the pointer).
         let x = if crate::luna_controls::is_hot(close) { 1 + i32::from(held(Part::TitleClose)) } else { 0 };
-        let mut kept = self.frame.borrow_mut();
-        match kept.as_ref() {
-            Some((g, kx, framed)) if g == glass && *kx == x && (framed.width, framed.height) == (fb.width, fb.height) => fb.blit(framed, 0, 0),
-            _ => {
-                crate::aero_controls::frame(fb, glass, self.layout.title, (close, held(Part::TitleClose)));
-                crate::aero_controls::sheet_icon(fb, glass);
-                *kept = Some((glass.clone(), x, fb.clone()));
+        let mut paint_all = || {
+            crate::luna_controls::with_hot(hot, || paint(&mut classic, theme, fonts, &self.props, &self.layout));
+            let mut kept = self.frame.borrow_mut();
+            match kept.as_ref() {
+                Some((g, kx, framed)) if g == glass && *kx == x && (framed.width, framed.height) == (fb.width, fb.height) => fb.blit(framed, 0, 0),
+                _ => {
+                    crate::aero_controls::frame(fb, glass, self.layout.title, (close, held(Part::TitleClose)));
+                    crate::aero_controls::sheet_icon(fb, glass);
+                    // While the X fades the frame is painted again at each frame (-1 matches no X).
+                    let settled = if crate::aero_motion::is_fading("caption close") { -1 } else { x };
+                    *kept = Some((glass.clone(), settled, fb.clone()));
+                }
+            }
+        };
+        {
+            let mut motion = self.motion.borrow_mut();
+            match motion.since.map(|t| t.elapsed().as_millis() as u64) {
+                Some(now) => crate::aero_motion::with_motion(&mut motion, now, self.props.page as u64, glass.active, paint_all),
+                None => paint_all(),
             }
         }
         // The client over it (the frame leaves the client as it was).
@@ -2659,6 +2666,16 @@ impl kit::Form for PropertiesWindow {
     }
     fn set_screen(&mut self, x: i32, y: i32) {
         self.props.screen = (x, y);
+    }
+    /// Windows 7's Aero frame: its round corners show what is behind the window.
+    fn cut_rows(&self) -> Vec<(i32, i32, i32)> {
+        match &self.seven {
+            Some(g) if !g.basic => {
+                let (w, h) = self.size();
+                crate::seven::flyout::cut_rows(crate::seven::Dpi::P100, w, h)
+            }
+            _ => Vec::new(),
+        }
     }
     /// The second press of a double-click on a folder's picture or name in the list of
     /// programs: its rows show or are put away, as in Windows' trees. Anywhere else it is one

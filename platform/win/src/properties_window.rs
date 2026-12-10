@@ -98,10 +98,24 @@ impl<const OWN: bool> SheetHost<OWN> {
         if !force && self.behind.as_ref() == Some(&now) {
             return false;
         }
-        let big = match &now.0 {
-            Some((fb, at)) => bevel_core::seven::glass::glass(fb, rect.x - at.x, rect.y - at.y, rect.w, rect.h, &color),
-            None => Framebuffer::new(rect.w.max(1), rect.h.max(1), color.opaque()),
-        };
+        let mut big = Framebuffer::new(rect.w.max(1), rect.h.max(1), color.opaque());
+        if let Some((fb, at)) = &now.0 {
+            // Only the frame's strips are blurred: the client covers the rest (a quarter of
+            // the work of the whole window; a pixel more each way for the enlarged form's rounding).
+            use bevel_core::aero_controls::{BORDER, TOP};
+            let (top, side) = (s.len(TOP) + 1, s.len(BORDER) + 1);
+            let strips = [
+                Rect::new(0, 0, rect.w, top),
+                Rect::new(0, rect.h - side, rect.w, side),
+                Rect::new(0, top, side, rect.h - top - side),
+                // Started on a multiple of 4: the blur across goes by the column's phase.
+                Rect::new((rect.w - side) & !3, top, rect.w - ((rect.w - side) & !3), rect.h - top - side),
+            ];
+            for r in strips.into_iter().filter(|r| r.w > 0 && r.h > 0) {
+                let part = bevel_core::seven::glass::glass(fb, rect.x + r.x - at.x, rect.y + r.y - at.y, r.w, r.h, &color);
+                big.blit(&part, r.x, r.y);
+            }
+        }
         self.behind = Some(now);
         // The form is drawn at 1x and enlarged: a 1x pixel's glass is the screen's under its corner.
         let (w, h) = (s.old(rect.w).max(1), s.old(rect.h).max(1));
@@ -129,6 +143,16 @@ impl<const OWN: bool> Hosted for SheetHost<OWN> {
     /// Windows 7's frame: the glass is read again where the window went.
     fn placement_changed(_hwnd: windows_sys::Win32::Foundation::HWND) {
         refresh_glass::<OWN>();
+    }
+    /// Opens as Windows 7's windows did under the 7 style (`window_anim`).
+    fn created(hwnd: windows_sys::Win32::Foundation::HWND) {
+        let seven = kit::with::<Self, _>(|h| h.form.seven.is_some()).unwrap_or(false);
+        // The picture that grows in has the glass behind the window already.
+        refresh_glass::<OWN>();
+        crate::window_anim::opened::<Self>(hwnd, seven);
+    }
+    fn request_close() {
+        close_one::<OWN>();
     }
     fn closing(&mut self, hwnd: windows_sys::Win32::Foundation::HWND) {
         crate::glass::let_in(hwnd);
@@ -347,6 +371,12 @@ fn place<const OWN: bool>(w: i32, h: i32) -> (i32, i32) {
     .unwrap_or((0, 0))
 }
 
+/// Closes the window as Windows 7's closed under the 7 style (`window_anim`).
+fn close_one<const OWN: bool>() {
+    let seven = kit::with::<SheetHost<OWN>, _>(|h| h.form.seven.is_some()).unwrap_or(false);
+    crate::window_anim::close::<SheetHost<OWN>>(seven);
+}
+
 /// Closes both windows (without applying anything), and first the window that Taskbar
 /// Properties' Remove... button opened over it.
 pub fn close() {
@@ -478,13 +508,13 @@ fn activate<const OWN: bool>(part: Part) {
         return;
     }
     match part {
-        Part::TitleClose | Part::Cancel => kit::close::<SheetHost<OWN>>(),
+        Part::TitleClose | Part::Cancel => close_one::<OWN>(),
         Part::TitleHelp => launch("https://support.microsoft.com/windows"),
         Part::Ok => {
             if p.changed {
                 apply(&p);
             }
-            kit::close::<SheetHost<OWN>>();
+            close_one::<OWN>();
         }
         Part::Apply => {
             apply(&p);
