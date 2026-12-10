@@ -456,8 +456,8 @@ pub fn hot_colour(icon: &Icon) -> u32 {
         }
         let group = &mut groups[((c[0] >> 6) << 4 | (c[1] >> 6) << 2 | c[2] >> 6) as usize];
         group.0 += 1;
-        for i in 0..3 {
-            group.1[i] += c[i];
+        for (sum, v) in group.1.iter_mut().zip(c) {
+            *sum += v;
         }
     }
     let best = groups.iter().fold(&(0, [0; 3]), |best, g| if g.0 > best.0 { g } else { best });
