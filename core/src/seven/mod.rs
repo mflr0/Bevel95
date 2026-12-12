@@ -40,6 +40,7 @@ pub mod popup;
 pub mod preview;
 pub mod search;
 pub mod tray_drag;
+pub mod window_anim;
 
 use crate::art::{Look, Pic as ArtPic};
 use crate::fb::{Framebuffer, Icon, Rect};
