@@ -1103,6 +1103,8 @@ pub fn run() -> u32 {
         other(register_class(instance, crate::tray_box::TRAY_BOX_CLASS, Some(crate::tray_box::box_proc)));
         other(register_class(instance, crate::jump_list::JUMP_CLASS, Some(crate::jump_list::jump_proc)));
         other(register_class(instance, crate::preview::PREVIEW_CLASS, Some(crate::preview::preview_proc)));
+        other(register_class(instance, crate::seven_volume::SEVEN_VOLUME_CLASS, Some(crate::seven_volume::seven_volume_proc)));
+        other(register_class(instance, crate::seven_network::SEVEN_NETWORK_CLASS, Some(crate::seven_network::seven_network_proc)));
         other(register_class(instance, desktop::DESKTOP_CLASS, Some(desktop::desktop_proc)));
         other(register_class(instance, desktop::KEYS_CLASS, Some(desktop::keys_proc)));
         let class = wide(BAR_CLASS);
@@ -2803,6 +2805,7 @@ fn speaker_click(bar: HWND, button: tray::Button) {
         tray::Button::Left => {
             if speaker_double_click() {
                 volume_popup::close(false);
+                crate::seven_network::close(false);
                 volume_popup::open_mixer();
             } else {
                 with_app(|app| app.speaker_clicked = Some(press_time()));
@@ -2818,7 +2821,8 @@ fn speaker_click(bar: HWND, button: tray::Button) {
 }
 
 /// Bevel95's own network or battery icon, clicked. Network: a click opens Windows 11's own list
-/// of Wi-Fi networks (the one its taskbar opens: where a phone's hotspot shows up), a
+/// of Wi-Fi networks (the one its taskbar opens: where a phone's hotspot shows up; under the 7
+/// style Windows 7's flyout instead, and Windows' list on Shift+click), a
 /// double-click its network status (Status, as in 95 to 2000). Battery: a double-click opens
 /// Windows' battery settings (the Power Meter's place). A right-click gives each its menu.
 fn status_click(bar: HWND, key: tray::Key, button: tray::Button) {
@@ -2836,7 +2840,14 @@ fn status_click(bar: HWND, key: tray::Key, button: tray::Button) {
             })
             .unwrap_or(false);
             match (key == NETWORK_KEY, double) {
-                (true, false) => window_list::launch(status::WIFI_LIST),
+                // Under the 7 style, Windows 7's network flyout; Shift+click always Windows' own list.
+                (true, false) => {
+                    // SAFETY: a plain query of the keyboard's state.
+                    let shift = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(i32::from(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT)) } < 0;
+                    if shift || !crate::seven_network::open(bar) {
+                        window_list::launch(status::WIFI_LIST);
+                    }
+                }
                 (true, true) => window_list::launch(status::NETWORK_STATUS),
                 (false, true) => window_list::launch(status::POWER_METER),
                 (false, false) => {}
@@ -3529,6 +3540,7 @@ fn launch_task(index: usize) {
 fn show_windows_taskbar(bar: HWND) {
     popup::close(false);
     volume_popup::close(false);
+    crate::seven_network::close(false);
     hide_tip(bar);
     with_app(|app| {
         app.ours = false;
@@ -4896,6 +4908,9 @@ fn paint_bar(bar: HWND) {
         }
         // An open box of hidden icons follows what is hidden now (brief 125).
         crate::tray_box::follow();
+        // An open Aero flyout takes its glass once it is read.
+        crate::seven_volume::follow();
+        crate::seven_network::follow();
         // The first paint in the XP or 7 style: the Start menu's large pictures are asked for
         // before it first opens (brief 125).
         static ASKED: AtomicBool = AtomicBool::new(false);
@@ -4938,6 +4953,24 @@ pub fn tray_box_anchor() -> Option<(bevel_core::seven::Dpi, Scale, Vec<tray::Key
         let centre = app.placed.left + s.at(bevel_core::seven::overflow_centre(app.seven_native().unwrap_or_default(), arrow.x));
         let m = app.monitor;
         Some((dpi, app.seven_factor(), app.tray_hidden.clone(), centre, app.bar_top_on_screen(), Rect::new(m.left, m.top, rect_w(&m), rect_h(&m))))
+    })
+    .flatten()
+}
+
+/// Under the 7 style, where the flyout of Bevel95's speaker (`volume`) or network icon stands: the
+/// scale, the picture's enlargement (as `tray_box_anchor`), the icon's middle column on the screen,
+/// the bar's top and the monitor.
+pub fn seven_flyout_anchor(volume: bool) -> Option<(bevel_core::seven::Dpi, Scale, i32, i32, Rect)> {
+    with_app(|app| {
+        let dpi = app.seven_menu_dpi()?;
+        if app.bar_style != theme::BarStyle::Seven {
+            return None;
+        }
+        let i = app.tray_keys.iter().position(|&k| if volume { tray::is_volume(k) } else { k == NETWORK_KEY })?;
+        let r = *app.layout.as_ref()?.tray.get(i)?;
+        let centre = app.placed.left + app.bar_scale().at(r.x + (r.w - 1) / 2);
+        let m = app.monitor;
+        Some((dpi, app.seven_factor(), centre, app.bar_top_on_screen(), Rect::new(m.left, m.top, rect_w(&m), rect_h(&m))))
     })
     .flatten()
 }
@@ -5198,6 +5231,7 @@ fn run_command(bar: HWND, code: usize, shift: bool) {
 fn open_find() {
     popup::close(false);
     volume_popup::close(false);
+    crate::seven_network::close(false);
     find_window::open();
 }
 
@@ -5732,6 +5766,7 @@ fn on_destroy(bar: HWND) {
     crate::pointers::give_back("the bar ends");
     popup::close(false);
     volume_popup::close(false);
+    crate::seven_network::close(false);
     dialogs::close();
     properties_window::close();
     about_window::close();
@@ -5909,6 +5944,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             close_flyout(bar);
             popup::close(false);
             volume_popup::close(false);
+            crate::seven_network::close(false);
             crate::tray_box::close(false);
             crate::jump_list::close();
             // Read after the menus closed: the program in front now is the one the person left.
@@ -5966,6 +6002,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             // the volume control here. A click on the speaker while it is open just closes it,
             // unless it follows the opening click closely: then the two are a double-click.
             let volume_was_open = volume_popup::close(false);
+            let network_was_open = crate::seven_network::close(false);
             // The box of hidden icons likewise (brief 125); a press on the arrow opens it, and
             // a second press there only closes it (as the Start button's).
             let box_was_open = crate::tray_box::close(false);
@@ -5988,6 +6025,13 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             if let Some(key) = tray_icon_at(x, y) {
                 if !flyout::icon_press_acts(key == NETWORK_KEY, closed_flyout) {
                     hide_tip(bar);
+                } else if network_was_open && key == NETWORK_KEY {
+                    // A press on the icon only closes its flyout; a quick second one (a
+                    // double-click) opens Windows 11's own Wi-Fi list (see seven_network.rs).
+                    let now = press_time();
+                    if with_app(|app| app.status_clicked.is_some_and(|(k, when)| k == key && within_double_click(when, now))).unwrap_or(false) {
+                        window_list::launch(status::WIFI_LIST);
+                    }
                 } else if !(volume_was_open && tray::is_volume(key)) {
                     press_tray(bar, key, tray::Button::Left);
                 } else if speaker_double_click() {
@@ -6348,6 +6392,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             close_flyout(bar);
             popup::close(false);
             volume_popup::close(false);
+            crate::seven_network::close(false);
             crate::tray_box::close(false);
             crate::jump_list::close();
             let (x, y) = point(lparam);
@@ -6374,6 +6419,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             close_flyout(bar);
             popup::close(false);
             volume_popup::close(false);
+            crate::seven_network::close(false);
             crate::tray_box::close(false);
             crate::jump_list::close();
             let (x, y) = point(lparam);
@@ -6573,6 +6619,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             let find_in_front = find_window::in_front();
             popup::close(false);
             volume_popup::close(false);
+            crate::seven_network::close(false);
             if find_in_front {
                 find_window::close();
             } else if ours() {

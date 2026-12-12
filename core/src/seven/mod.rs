@@ -33,7 +33,9 @@
 pub mod flyout;
 pub mod glass;
 pub mod jump;
+pub mod key_dialog;
 pub mod menu;
+pub mod network;
 pub mod overflow;
 pub mod peek;
 pub mod popup;
@@ -41,6 +43,7 @@ pub mod preview;
 pub mod search;
 pub mod tray_drag;
 pub mod window_anim;
+pub mod volume;
 
 use crate::art::{Look, Pic as ArtPic};
 use crate::fb::{Framebuffer, Icon, Rect};
