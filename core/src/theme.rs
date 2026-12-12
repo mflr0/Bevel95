@@ -114,6 +114,13 @@ pub enum BarStyle {
     Classic,
     Xp,
     Seven,
+    /// Windows Vista Basic's taskbar and Start menu (2026-12-09; `vista`, `vista_start`): Bevel95's
+    /// other windows as under the 7 style (the 2000 look), no classic desktop.
+    Vista,
+    /// Windows 3.1 (2026-12-10; `win31`): no taskbar at all. The classic desktop always on with the
+    /// minimized windows as icons, the Task List, Program Manager; Bevel95's other windows in the 95
+    /// look, always in 16 colors.
+    Win31,
 }
 
 impl BarStyle {
@@ -123,6 +130,8 @@ impl BarStyle {
             BarStyle::Classic => "classic",
             BarStyle::Xp => "xp",
             BarStyle::Seven => "7",
+            BarStyle::Vista => "vista",
+            BarStyle::Win31 => "win31",
         }
     }
 
@@ -131,33 +140,133 @@ impl BarStyle {
             "classic" => Some(BarStyle::Classic),
             "xp" => Some(BarStyle::Xp),
             "7" => Some(BarStyle::Seven),
+            "vista" => Some(BarStyle::Vista),
+            "win31" => Some(BarStyle::Win31),
             _ => None,
         }
+    }
+
+    /// Whether there is no taskbar at all (Windows 3.1, 2026-12-10): the bar's window is not shown
+    /// and reserves no strip; the desktop, the Task List and Program Manager stand in for it.
+    pub const fn is_bar_less(self) -> bool {
+        matches!(self, BarStyle::Win31)
+    }
+
+    /// The look and colors Bevel95's own windows draw in under this style: the 2000 look in True
+    /// Color under the later styles, the 95 look in 16 colors under 3.1 (its windows borrow 95's
+    /// where 3.1 had none, on 3.1's 16-color screen), else the look and colors chosen.
+    pub const fn windows_look(self, era: Era, depth: Depth) -> (Era, Depth) {
+        match self {
+            BarStyle::Win31 => (Era::Win95, Depth::Sixteen),
+            BarStyle::Classic => (era, depth),
+            _ => (Era::Win2000, Depth::TrueColor),
+        }
+    }
+
+    /// Whether everything around the bar is as under the 7 style (2026-12-09): the 7 style and the
+    /// Vista style share it (no classic desktop, Windows' own Explorer, Bevel95's own programs not
+    /// listed, the 2000 look for Bevel95's windows).
+    pub const fn is_seven_like(self) -> bool {
+        matches!(self, BarStyle::Seven | BarStyle::Vista)
     }
 
     /// Whether it is a later Windows' bar over the 2000 look (XP's or 7's): everything that is not
     /// the bar or the Start menu shows in the 2000 look, in True Color, without the classic desktop
     /// and Bevel95's own programs.
     pub const fn is_later(self) -> bool {
-        !matches!(self, BarStyle::Classic)
+        matches!(self, BarStyle::Xp | BarStyle::Seven | BarStyle::Vista)
     }
 }
 
+/// Whether Windows 3.1 (2026-12-10) is offered in the Theme menus, Bevel95 Settings' Look group, the
+/// welcome and Quick Search, first, before 95. Offered since 2026-12-10 (the person's word; the golden
+/// pictures of those windows and menus redrawn with the seventh entry). Turning it off again would
+/// give back the six-look lists; `bar_style = win31` in settings.txt works either way.
+pub const WIN31_OFFERED: bool = true;
+
 /// The looks as a person picks them (the Theme menus, Bevel95 Settings): the three classic looks,
 /// then Windows XP and Windows 7, the 2000 look with their taskbar and Start menu (briefs 112, 114).
-pub const LOOKS: [(Era, BarStyle); 5] = [
+/// Whether Windows Vista (2026-12-09) is offered in the Theme menus, Bevel95 Settings' Look group
+/// and the welcome, between XP and 7. Offered since 2026-12-09 (the person's word; the golden
+/// pictures of those windows and menus redrawn with the sixth entry). Turning it off again would
+/// give back the five-look lists.
+pub const VISTA_OFFERED: bool = true;
+
+const FIVE_LOOKS: [(Era, BarStyle); 5] = [
     (Era::Win95, BarStyle::Classic),
     (Era::Win98, BarStyle::Classic),
     (Era::Win2000, BarStyle::Classic),
     (Era::Win2000, BarStyle::Xp),
     (Era::Win2000, BarStyle::Seven),
 ];
+/// Every look in the order a person meets them, Vista between XP and 7 as they came (Quick Search
+/// lists them so; the Theme menus too once Vista is offered).
+pub const EVERY_LOOK: [(Era, BarStyle); 6] = [
+    (Era::Win95, BarStyle::Classic),
+    (Era::Win98, BarStyle::Classic),
+    (Era::Win2000, BarStyle::Classic),
+    (Era::Win2000, BarStyle::Xp),
+    (Era::Win2000, BarStyle::Vista),
+    (Era::Win2000, BarStyle::Seven),
+];
+/// Every look with Windows 3.1 first (offered once `WIN31_OFFERED`).
+pub const ALL_SEVEN_LOOKS: [(Era, BarStyle); 7] = [
+    (Era::Win95, BarStyle::Win31),
+    (Era::Win95, BarStyle::Classic),
+    (Era::Win98, BarStyle::Classic),
+    (Era::Win2000, BarStyle::Classic),
+    (Era::Win2000, BarStyle::Xp),
+    (Era::Win2000, BarStyle::Vista),
+    (Era::Win2000, BarStyle::Seven),
+];
+pub const LOOKS: &[(Era, BarStyle)] = if WIN31_OFFERED {
+    &ALL_SEVEN_LOOKS
+} else if VISTA_OFFERED {
+    &EVERY_LOOK
+} else {
+    &FIVE_LOOKS
+};
+
+/// The number a message between Bevel95's windows names a look by (`WM_BAR_THEME`): the five
+/// looks' old places, Vista after them, Windows 3.1 after Vista, whatever the menus show.
+const LOOK_CODES: [(Era, BarStyle); 7] = [
+    (Era::Win95, BarStyle::Classic),
+    (Era::Win98, BarStyle::Classic),
+    (Era::Win2000, BarStyle::Classic),
+    (Era::Win2000, BarStyle::Xp),
+    (Era::Win2000, BarStyle::Seven),
+    (Era::Win2000, BarStyle::Vista),
+    (Era::Win95, BarStyle::Win31),
+];
+
+/// The era a style runs over: 2000 under the later styles, 95 under 3.1 (its borrowed windows),
+/// else the era chosen.
+pub const fn era_under(era: Era, style: BarStyle) -> Era {
+    match style {
+        BarStyle::Classic => era,
+        BarStyle::Win31 => Era::Win95,
+        _ => Era::Win2000,
+    }
+}
+
+/// The code of a look (`LOOK_CODES`); a later style counts over 2000 whatever `era` says, 3.1 over 95.
+pub fn look_code(era: Era, style: BarStyle) -> usize {
+    let era = era_under(era, style);
+    LOOK_CODES.iter().position(|&l| l == (era, style)).unwrap_or(0)
+}
+
+/// The look a code names.
+pub fn look_of_code(code: usize) -> Option<(Era, BarStyle)> {
+    LOOK_CODES.get(code).copied()
+}
 
 /// The name of a look as a person picks it.
 pub const fn look_title(era: Era, style: BarStyle) -> &'static str {
     match style {
         BarStyle::Xp => "Windows XP",
         BarStyle::Seven => "Windows 7",
+        BarStyle::Vista => "Windows Vista",
+        BarStyle::Win31 => "Windows 3.1",
         BarStyle::Classic => era.title(),
     }
 }
@@ -183,7 +292,7 @@ pub fn style_after_failure(wanted: BarStyle, marked: bool, first_start: bool) ->
 /// says XP or 7: choosing the classic look shown changes nothing on screen but must be written,
 /// or the next start would try the failed style again (the review of brief 114, finding 5).
 pub fn look_chosen(running: (Era, BarStyle), saved: BarStyle, chosen: (Era, BarStyle)) -> (bool, bool) {
-    let era = if chosen.1.is_later() { Era::Win2000 } else { chosen.0 };
+    let era = era_under(chosen.0, chosen.1);
     ((era, chosen.1) != running, chosen.1 != saved)
 }
 
@@ -199,6 +308,10 @@ pub fn bar_theme(era: Era, depth: Depth, style: BarStyle) -> &'static Theme {
         BarStyle::Classic => theme_in(era, depth),
         BarStyle::Xp => &WINXP,
         BarStyle::Seven => &WIN7,
+        BarStyle::Vista => &WINVISTA,
+        // No bar shows under 3.1; what the bar's process draws (its menus, the desktop's borrowed
+        // parts) is the 95 look on 3.1's 16-color screen.
+        BarStyle::Win31 => theme_in(Era::Win95, Depth::Sixteen),
     }
 }
 
@@ -859,6 +972,21 @@ pub const WIN7: Theme = Theme {
     start: StartMetrics { margin_left: 0, ..WIN2000.start },
     task: TaskMetrics { gap_after_start: 3, width: 60, min_width: 60, spacing: 2, ..WIN2000.task },
     tray: TrayMetrics { margin_x: 0, icon_step: 24, ..WIN2000.tray },
+    ..WIN2000
+};
+
+/// Windows Vista Basic's taskbar (2026-12-09; `vista`): the 2000 look for everything else, as under
+/// the 7 style; the bar 30 high, task buttons over its whole height 151 wide at most (149 seen and
+/// the picture's two see-through columns) from x 160, notification icons every 18 (the Reference
+/// PC's captures, `private/reference/refs/vm/vista`). Always True Color.
+pub const WINVISTA: Theme = Theme {
+    slug: "winvista",
+    bar_style: BarStyle::Vista,
+    bar: BarMetrics { height: 30, edge: 0, pad_y: 0 },
+    colors: Colors { clock_text: rgb(0xFFFFFF), ..WIN2000.colors },
+    start: StartMetrics { margin_left: 0, ..WIN2000.start },
+    task: TaskMetrics { gap_after_start: 0, width: 151, min_width: 41, scroll_w: 17, spacing: 0, ..WIN2000.task },
+    tray: TrayMetrics { margin_x: 0, icon_step: 18, ..WIN2000.tray },
     ..WIN2000
 };
 

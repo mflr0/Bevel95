@@ -1,17 +1,20 @@
-//! Windows 7's "Connect to a Network" (the owner, 2026-12-10: "se connecter avec un mdp et tout
-//! comme sur windows 7"), which Connect in the network flyout opens for a secured network without a
-//! profile: "Type the network security key", the Security key box, "Hide characters" (ticked:
-//! the key shown as dots, no Cut nor Copy, as an ES_PASSWORD box), OK (grey while the box is
-//! empty) and Cancel. OK turns it into "Connecting to <name> . . ." with Cancel alone; a failure
+//! Windows 7's "Connect to a Network", which Connect in the network flyout opens for a secured
+//! network without a profile: "Type the network security key", the Security key box, "Hide
+//! characters" (ticked: the key shown as dots), OK (grey while the box is empty) and Cancel. OK turns it into "Connecting to <name> . . ." with Cancel alone; a failure
 //! into "Windows was unable to connect to <name>" with Close; a success closes it.
 //!
-//! From Windows 7's own files (copied from the VM, 2026-12-10): the words from VAN.dll.mui (4030,
+//!
+//! The key passes through and is not kept: the box is a `Secret` (no Undo, no Cut nor Copy, hidden
+//! or shown, wiped when dropped, painted from its length when hidden), which OK's host moves out
+//! (`take`), leaving the box empty.
+//!
+//! From Windows 7's own files (copied from the contributor's VM, 2026-12-10): the words from VAN.dll.mui (4030,
 //! the title), wlandlg.dll.mui (260, its dialog 301: "&Security key:" at 10, 10, the box at 70, 10,
 //! 119 x 14, "&Hide characters" at 70, 25 in a 226 x 55 page) and WLanConn.dll.mui (1001, 1006,
 //! 1000, 1005), laid out in dialog units of Segoe UI 9 pt; the frame and the controls are Windows
 //! 7's (`aero_controls`).
 //!
-//! PROVISIONAL: never seen whole (the VM has no Wi-Fi adapter, so Windows 7 never showed it): the
+//! PROVISIONAL: never seen whole (the contributor's VM has no Wi-Fi adapter, so Windows 7 never showed it): the
 //! page's place under the instruction, the margins (7 dialog units), the command area (Windows 7's
 //! dialogs' F0F0F0 band, OK and Cancel 50 x 14 units, 4 apart), the main instruction (Segoe UI
 //! 12 pt in 003399 as Windows 7's task dialogs; the 15-pixel letters stand in for 16), the box's
@@ -20,9 +23,9 @@
 //! Windows 7 troubleshooter); the USB flash drive line (wlandlg 270).
 
 use crate::aero_controls::{self, Glass};
-use crate::edit::Edit;
 use crate::fb::{Framebuffer, Rect};
-use crate::kit::{self, Effect, Form, Key, Mods, Press};
+use crate::kit::{Effect, Form, Key, Mods, Press};
+use crate::secret::Secret;
 use crate::text::{Font, Fonts};
 use crate::theme::Theme;
 
@@ -61,7 +64,7 @@ pub enum Stage {
 /// The dialog: the network's name, the key typed, the box's state.
 pub struct KeyDialog {
     pub ssid: String,
-    pub edit: Edit,
+    pub key: Secret,
     pub hide: bool,
     pub stage: Stage,
     pub glass: Glass,
@@ -121,7 +124,7 @@ impl KeyDialog {
     pub fn new(ssid: &str, glass: Glass) -> KeyDialog {
         KeyDialog {
             ssid: ssid.to_string(),
-            edit: Edit::new("").with_rule(Some(KEY_LIMIT), crate::edit::Allow::default()),
+            key: Secret::new(KEY_LIMIT),
             hide: true,
             stage: Stage::Key,
             glass,
@@ -147,15 +150,6 @@ impl KeyDialog {
             Stage::Connecting => vec![(Part::Cancel, self.l.cancel, "Cancel")],
             Stage::Failed => vec![(Part::Close, self.l.cancel, "C&lose")],
         }
-    }
-
-    /// The box's text as shown: dots while hidden (one a character, so the caret's places hold).
-    fn shown(&self) -> Edit {
-        let mut e = self.edit.clone();
-        if self.hide {
-            e.text = "\u{25CF}".repeat(self.edit.len());
-        }
-        e
     }
 
     fn font() -> &'static Font {
@@ -199,7 +193,8 @@ impl Form for KeyDialog {
             fb.fill(Rect::new(f.x + 1, f.bottom() - 1, f.w - 2, 1), bottom);
             fb.fill(f.inset(1, 1, 1, 1), aero_controls::BODY);
             let focused = self.focus == Part::Field;
-            crate::edit::paint_line(fb, font, &self.shown(), f.x + 3, f.y + (f.h - font.height) / 2, f.w - 6, focused, true, &theme.colors);
+            let select = (theme.colors.menu_highlight, theme.colors.menu_highlight_text);
+            self.key.paint(fb, font, f.inset(3, 0, 3, 0), f.y + (f.h - font.height) / 2, self.hide, focused, theme.colors.text, select);
             let r = l.hide;
             let at = (r.x, r.y + (r.h - 13) / 2);
             aero_controls::lit_by(Some(r), at, || aero_controls::check_box(fb, at.0, at.1, self.hide, self.pressed == Some(Part::Hide), true));
@@ -233,12 +228,16 @@ impl Form for KeyDialog {
         [Part::Field, Part::Hide, Part::Ok, Part::Cancel, Part::Close].into_iter().find(|&p| self.rect(p).is_some_and(|r| r.contains(x, y)))
     }
     fn enabled(&self, part: Part) -> bool {
-        part != Part::Ok || !self.edit.is_empty()
+        part != Part::Ok || !self.key.is_empty()
     }
     fn focus(&self) -> Part {
         self.focus
     }
     fn set_focus(&mut self, part: Part) {
+        // Windows' box selects all it holds when it takes the focus.
+        if part == Part::Field && self.focus != Part::Field {
+            self.key.select_all();
+        }
         if part != Part::Close {
             self.focus = part;
         }
@@ -271,27 +270,23 @@ impl Form for KeyDialog {
         if self.focus != Part::Field || self.stage != Stage::Key {
             return None;
         }
-        // A hidden key is neither cut nor copied, as Windows' password box.
-        let op = crate::edit::op_for_key(key.vk(), mods.shift, mods.ctrl).map(|(op, _)| op);
-        if self.hide && matches!(op, Some(crate::edit::Op::Cut | crate::edit::Op::Copy)) {
-            return Some(Vec::new());
-        }
-        Some(kit::field_key(&mut self.edit, key, mods, &mut None)?.effects.into_iter().filter(|e| *e != Effect::Copy).collect())
+        // Never cut, copied nor undone, hidden or shown: the box itself has no such keys.
+        self.key.key(key, mods).then(Vec::new)
     }
     fn typed(&mut self, ch: char) -> Vec<Effect<Part>> {
         if self.focus == Part::Field && self.stage == Stage::Key {
-            self.edit.type_char(ch);
+            self.key.type_char(ch);
         }
         Vec::new()
     }
     fn paste(&mut self, text: &str) {
         if self.stage == Stage::Key {
-            self.edit.paste(text);
+            self.key.paste(text);
         }
     }
     fn access(&mut self, ch: char) -> Vec<Effect<Part>> {
         match (ch.to_ascii_lowercase(), self.stage) {
-            ('s', Stage::Key) => self.focus = Part::Field,
+            ('s', Stage::Key) => self.set_focus(Part::Field),
             ('h', Stage::Key) => {
                 self.hide = !self.hide;
                 self.focus = Part::Hide;
@@ -311,14 +306,12 @@ impl Form for KeyDialog {
             p => vec![Effect::Activate(p)],
         }
     }
-    fn press(&mut self, part: Option<Part>, x: i32, _: i32) -> Press<Part> {
+    fn press(&mut self, part: Option<Part>, _: i32, _: i32) -> Press<Part> {
         match part {
+            // shortcut: a click only gives the box the focus (the caret stays); upgrade if the
+            // secret box ever places its caret by the pointer.
             Some(Part::Field) => {
-                self.focus = Part::Field;
-                let font = Self::font();
-                let shown = self.shown();
-                let at = shown.index_at(&|_, c| font.glyph(c).advance, x - self.l.field.x - 3);
-                self.edit.press(at, false);
+                self.set_focus(Part::Field);
                 Press::Done
             }
             Some(p) if self.enabled(p) => {
@@ -360,8 +353,8 @@ mod tests {
         assert!(l.field.y > l.instruction.1 && l.commands > l.hide.bottom());
     }
 
-    /// The whole window paints with the one-colour glass the host gives it (1 x 1), as the owner's
-    /// 1920 x 1080 screen at scale 1 opened it, Aero and Basic.
+    /// The whole window paints with the one-colour glass the host gives it (1 x 1), on a 1920 x 1080
+    /// screen at scale 1, Aero and Basic.
     #[test]
     fn the_dialog_paints_with_a_one_colour_glass() {
         for basic in [false, true] {
@@ -375,23 +368,37 @@ mod tests {
         }
     }
 
-    /// Hidden, the key shows as dots and is neither copied nor cut; OK waits for a key.
-    #[test]
-    fn a_hidden_key_is_not_copied() {
+    fn typed_dialog(key: &str) -> KeyDialog {
         let glass = Glass { glass: Framebuffer::new(1, 1, 0xFF00_0000), at: (0, 0), screen: (1, 1), basic: false, active: true };
         let mut d = KeyDialog::new("Home", glass);
-        assert!(!d.enabled(Part::Ok));
-        for ch in "s3cret".chars() {
+        for ch in key.chars() {
             d.typed(ch);
         }
-        assert!(d.enabled(Part::Ok));
-        assert_eq!(d.shown().text, "\u{25CF}".repeat(6));
-        let ctrl = Mods { ctrl: true, ..Mods::default() };
-        d.key(Key::Other(u16::from(b'A')), ctrl);
-        assert_eq!(d.key(Key::Other(u16::from(b'C')), ctrl), Some(Vec::new()));
-        assert_eq!(d.key(Key::Other(u16::from(b'X')), ctrl), Some(Vec::new()));
-        assert_eq!(d.edit.text, "s3cret");
-        d.hide = false;
-        assert_eq!(d.shown().text, "s3cret");
+        d
+    }
+
+    /// The key is never cut, copied nor undone, hidden or shown: Ctrl+X, Ctrl+C and Ctrl+Z are the
+    /// box's and do nothing, and no effect (no clipboard) comes back. OK waits for a key.
+    #[test]
+    fn the_key_is_never_cut_copied_or_undone() {
+        assert!(!typed_dialog("").enabled(Part::Ok));
+        for hide in [true, false] {
+            let mut d = typed_dialog("s3cret");
+            d.hide = hide;
+            assert!(d.enabled(Part::Ok));
+            let ctrl = Mods { ctrl: true, ..Mods::default() };
+            for &k in b"AXCZ" {
+                assert_eq!(d.key(Key::Other(u16::from(k)), ctrl), Some(Vec::new()), "hide {hide}, Ctrl+{}", k as char);
+            }
+            assert_eq!(d.key.expose(), "s3cret");
+        }
+    }
+
+    /// OK's host moves the key out: the box is left empty (and OK grey).
+    #[test]
+    fn taking_the_key_leaves_the_box_empty() {
+        let mut d = typed_dialog("s3cret");
+        let key = d.key.take();
+        assert_eq!((key.expose(), d.key.is_empty(), d.enabled(Part::Ok)), ("s3cret", true, false));
     }
 }

@@ -3,11 +3,12 @@
 //! fonts), in one place (they are Microsoft's, not covered by Bevel95's licence: README.md,
 //! "License").
 //!
-//! Data and nothing else: no drawing, no rules, no dependencies. The one way in is [`get`]: a
-//! picture looked up by what it is, for which look and at which color depth. What a picture is
-//! called is "group/name" (`"start/programs"`); the look is the Windows it was taken from (the
-//! core decides where else it shows it: Windows 98's Windows Update entry shows 2000's picture,
-//! for one). Where the same picture served all three Windows, it answers for each.
+//! Data and nothing else: no drawing, no rules, no dependencies. The one way in is [`get`] (and
+//! [`seven_theme`]'s tables of Windows 7's numbers): a picture looked up by what it is, for which
+//! look and at which color depth. What a picture is called is "group/name" (`"start/programs"`);
+//! the look is the Windows it was taken from (the core decides where else it shows it: Windows
+//! 98's Windows Update entry shows 2000's picture, for one). Where the same picture served all
+//! three Windows, it answers for each.
 //!
 //! `get` is a `const fn`: `bevel-core` looks its pictures up while it is compiled, so a name that
 //! is not here stops the build, and the programs are built with the pictures inside them, as
@@ -38,11 +39,14 @@ mod paint_cursors;
 mod pointers;
 mod quick_launch;
 mod seven;
+pub mod seven_theme;
 mod start;
 mod system_pointers;
 mod taskbar;
 mod tray;
+mod vista;
 mod web;
+mod win31;
 mod winhelp;
 mod xp;
 mod xp_kinds;
@@ -60,6 +64,12 @@ pub enum Look {
     /// Windows 7 with the Windows 7 Basic theme (its taskbar and Start menu only; a first pass
     /// from published screenshots, `seven.rs`).
     Win7,
+    /// Windows Vista with the Windows Vista Basic theme (its taskbar and Start menu only; from the
+    /// Reference PC made from the person's own disc, `vista.rs`).
+    Vista,
+    /// Windows 3.1 (2026-12-10): its own pictures from the 3.1 Reference PC made from the person's
+    /// own disks (`win31.rs`), all of them 16-color drawings.
+    Win31,
 }
 
 /// The screen it was taken from: True Color, or that Windows on a 16-color or 256-color screen.
@@ -151,6 +161,8 @@ const GROUPS: &[&[Entry]] = &[
     xp_kinds::ENTRIES,
     xp_window::ENTRIES,
     seven::ENTRIES,
+    vista::ENTRIES,
+    win31::ENTRIES,
 ];
 
 /// The picture `what` of `look` at `depth`, if there is one.
@@ -185,6 +197,7 @@ pub const IN_FILE: &[&str] = &[
     "xp/",
     "xp4/",
     "seven/",
+    "vista/",
     // The letters of every face and size but the classic looks' own (`IN_EVERY_PROGRAM`).
     "letters/",
     // The classic wallpapers (the classic desktop and Paint's Set As Wallpaper).

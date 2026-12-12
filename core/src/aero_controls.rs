@@ -19,6 +19,8 @@
 //! theme when the sheets get native sizes). Hot states come from the pointer the host follows
 //! (`luna_controls::with_hot`).
 
+use bevel_art::seven_theme::CAPTION_ADVANCES;
+
 use crate::art::Look;
 use crate::fb::{Framebuffer, Icon, Rect};
 use crate::luna_controls::{State, is_hot, state_of};
@@ -89,7 +91,7 @@ const SCROLL_THUMB: Row = Row { name: "scroll thumb", bytes: pic!("seven/aero-sc
 const SCROLL_GRIPPER: Row = Row { name: "scroll gripper", bytes: pic!("seven/aero-scroll-gripper", 9, 50), width: 9, states: 5, margins: (0, 0, 0, 0), tile: false, premultiplied: true };
 const SCROLL_TRACK: Row = Row { name: "scroll track", bytes: pic!("seven/aero-scroll-track", 14, 5), width: 14, states: 5, margins: (10, 3, 0, 0), tile: false, premultiplied: true };
 
-/// Windows 7's vertical scroll bar (aero.msstyles' ScrollBar parts, measured on the VM's Customize
+/// Windows 7's vertical scroll bar (aero.msstyles' ScrollBar parts, measured on the contributor's VM's Customize
 /// Start Menu list: the track, each arrow button with its 13 x 13 glyph two pixels in, the thumb
 /// with its gripper in the middle) in `bar` with the thumb at `thumb`, an arrow pressed while held
 /// and hot under the pointer. The pictures are 17 wide; in the 16 of Bevel95's bars the middle
@@ -166,7 +168,8 @@ pub fn focus(fb: &mut Framebuffer, r: Rect) {
 }
 
 /// Runs `f` (a box's painting at `at`) lit as Windows 7 lights a check box or radio button: hot
-/// while the pointer is anywhere on the control's `area`, its label too (measured on the VM).
+/// while the pointer is anywhere on the control's `area`, its label too (measured on the contributor's VM;
+/// the sheets' boxes, and Connect to a Network's Hide characters too).
 pub fn lit_by<R>(area: Option<Rect>, at: (i32, i32), f: impl FnOnce() -> R) -> R {
     match area {
         Some(a) => crate::luna_controls::with_hot(is_hot(a).then_some(at), f),
@@ -272,7 +275,7 @@ pub const fn client(w: i32, h: i32) -> Rect {
 
 /// The caption's X in a window `width` wide: 49 x 21, 6 from the right (DWM's caption button
 /// bounds, measured: 359 to 408 in a 414-wide sheet); under Basic 31 x 17, 10 from the right and
-/// 10 down (the VM's sheet with DWM's frame off: 373 to 403, rows 10 to 26). Windows 7's sheet has
+/// 10 down (the contributor's VM's sheet with DWM's frame off: 373 to 403, rows 10 to 26). Windows 7's sheet has
 /// no "?".
 pub const fn close_button(width: i32, basic: bool) -> Rect {
     if basic { Rect::new(width - 41, 10, 31, 17) } else { Rect::new(width - 55, 0, 49, 21) }
@@ -339,7 +342,7 @@ pub fn frame(fb: &mut Framebuffer, glass: &Glass, title: &str, close: (Rect, boo
     }
     let font = crate::text::segoe_caption();
     glow(fb, TITLE_X, TITLE_Y, title);
-    // ClearType over the glow, colour fringes and all (the VM's caption; not composited grey).
+    // ClearType over the glow, colour fringes and all (the contributor's VM's caption; not composited grey).
     caption_title(fb, font, title, (TITLE_X, TITLE_Y));
     let (r, held) = close;
     let state = if held && is_hot(r) { 2 } else { i32::from(is_hot(r)) };
@@ -351,9 +354,9 @@ pub fn frame(fb: &mut Framebuffer, glass: &Glass, title: &str, close: (Rect, boo
 /// The caption's X over `r` in `state` (normal, hot, pressed) with its glow while hot.
 fn close_x(fb: &mut Framebuffer, row: &Row, r: Rect, state: i32) {
     // The picture keeps a padding column left and right and a row below, and its first row lies
-    // under the frame's top line: DWM shows it clipped to the button below that line (the VM at 96
+    // under the frame's top line: DWM shows it clipped to the button below that line (the contributor's VM at 96
     // DPI, 2026-12-10: row 0 is the frame's dark line, rows 1 on the picture's).
-    // The glow under the button, hot and held (the VM's X matched within 7 levels on average
+    // The glow under the button, hot and held (the contributor's VM's X matched within 7 levels on average
     // both ways, its top line the glow over the frame's).
     if state != 0 {
         lay(fb, &CLOSE_GLOW, 0, Rect::new(r.x - 9, r.y - 8, r.w + 18, r.h + 15));
@@ -367,7 +370,7 @@ fn close_x(fb: &mut Framebuffer, row: &Row, r: Rect, state: i32) {
     for (x, y, c) in outside {
         fb.set(x, y, c);
     }
-    // The glyph's picture repeats its outer columns: DWM shows its 11 middle ones (the VM at 96
+    // The glyph's picture repeats its outer columns: DWM shows its 11 middle ones (the contributor's VM at 96
     // DPI, 2026-12-10: the X's ink from column 20 to 30 of the button).
     let g = Rect::new(r.x + 19, r.y + 3, CLOSE_GLYPH.width, CLOSE_GLYPH.picture().height / CLOSE_GLYPH.states);
     let edges: Vec<(i32, i32, u32)> = (g.y..g.bottom()).flat_map(|y| [(g.x, y), (g.right() - 1, y)]).map(|(x, y)| (x, y, fb.get(x, y))).collect();
@@ -378,7 +381,7 @@ fn close_x(fb: &mut Framebuffer, row: &Row, r: Rect, state: i32) {
 }
 
 /// A window's frame when it is not in front: its active glass made paler, channel by channel (fitted
-/// to the VM's sheet in front and not over the same screen, the caption's glass: within 7 for half
+/// to the contributor's VM's sheet in front and not over the same screen, the caption's glass: within 7 for half
 /// the pixels, PROVISIONAL elsewhere on the frame).
 fn paler(p: u32) -> u32 {
     let ch = |s: u32, k: f32, c: f32| ((((p >> s) & 255) as f32 * k + c + 0.5) as u32).min(255) << s;
@@ -406,7 +409,7 @@ fn basic_frame(fb: &mut Framebuffer, glass: &Glass, title: &str, close: (Rect, b
     let font = crate::text::segoe_caption();
     // One pixel right of and four below DWM's, at GDI's whole-pixel advances (measured as for
     // `close_button`).
-    // Behind, the title is the theme's inactive caption text, 434E54 (the VM's).
+    // Behind, the title is the theme's inactive caption text, 434E54 (the contributor's VM's).
     font.draw(fb, TITLE_X + 1, TITLE_Y + 4, title, if glass.active { TEXT } else { 0xFF43_4E54 });
     let (r, held) = close;
     let state = if held && is_hot(r) { 2 } else { i32::from(is_hot(r)) } + 4 * behind;
@@ -416,7 +419,7 @@ fn basic_frame(fb: &mut Framebuffer, glass: &Glass, title: &str, close: (Rect, b
 }
 
 /// The white glow behind a caption's title (DrawThemeTextEx's): a soft white box round the title's
-/// line, not round each letter (fitted on the VM over its known glass, within 0.05: 0.42 inside, its
+/// line, not round each letter (fitted on the contributor's VM over its known glass, within 0.05: 0.42 inside, its
 /// edges blurred as by a Gaussian of 8.2 pixels across and 2.5 down, half way 4.1 left of where the
 /// title starts, 0.6 past its end, 1.3 above its cell and 2.4 below).
 fn glow(fb: &mut Framebuffer, x: i32, y: i32, text: &str) {
@@ -440,7 +443,7 @@ fn glow(fb: &mut Framebuffer, x: i32, y: i32, text: &str) {
 }
 
 /// Windows 7's open drop-down list over `fb` at `frame` (the list window: rows of 13 from one row
-/// down), measured on the VM's Taskbar location list: the top line ABADB3, the sides DBDCE3, the
+/// down), measured on the contributor's VM's Taskbar location list: the top line ABADB3, the sides DBDCE3, the
 /// bottom E3E9EF with F6F6F8 corners, white rows, the one under the pointer 3399FF with white text,
 /// the text two pixels in (the top's corners EAEBEC); and its drop shadow (CS_DROPSHADOW): black
 /// at 0.443 at most, fading out over 5 pixels right and below, in over 5 from 5 in from the left
@@ -449,8 +452,9 @@ pub fn open_list(fb: &mut Framebuffer, font: &Font, frame: Rect, choices: &[&str
     const FADE: [f32; 5] = [0.027, 0.124, 0.38, 0.74, 1.0];
     const LEAD: [f32; 5] = [0.0, 0.115, 0.336, 0.664, 0.885];
     let (r, b) = (frame.right(), frame.bottom());
-    for y in frame.y + 4..b + 5 {
-        for x in frame.x + 4..r + 5 {
+    // The shadow, only where it falls on the canvas.
+    for y in (frame.y + 4).max(0)..(b + 5).min(fb.height) {
+        for x in (frame.x + 4).max(0)..(r + 5).min(fb.width) {
             if frame.contains(x, y) {
                 continue;
             }
@@ -482,26 +486,6 @@ pub fn open_list(fb: &mut Framebuffer, font: &Font, frame: Rect, choices: &[&str
     }
 }
 
-/// Segoe UI's own advances (hmtx, 2048 to the em) for U+0020 to U+00FF: the caption lays its title
-/// out with them unrounded, 12 px to the em, each letter at the next whole pixel (measured on the VM's
-/// sheet: GDI's rounded advances run 3 pixels short over its title).
-const CAPTION_ADVANCES: [u16; 224] = [
-    561, 582, 803, 1210, 1104, 1676, 1639, 471, 618, 618, 854, 1401, 444, 819, 444, 798,
-    1104, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 444, 444, 1401, 1401, 1401, 918,
-    1956, 1321, 1174, 1268, 1436, 1036, 1000, 1405, 1454, 545, 731, 1188, 964, 1839, 1532, 1544,
-    1147, 1544, 1225, 1088, 1073, 1407, 1272, 1913, 1208, 1132, 1168, 618, 776, 618, 1401, 850,
-    549, 1042, 1204, 946, 1206, 1071, 641, 1206, 1159, 496, 496, 1018, 496, 1764, 1159, 1200,
-    1204, 1206, 712, 869, 694, 1159, 981, 1480, 940, 991, 926, 618, 490, 618, 1401, 1322,
-    1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322,
-    1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322,
-    561, 582, 1104, 1104, 1138, 1104, 490, 918, 848, 1823, 803, 1036, 1401, 819, 1823, 850,
-    772, 1401, 750, 750, 578, 1182, 938, 444, 420, 719, 882, 1036, 1856, 1906, 1950, 918,
-    1321, 1321, 1321, 1321, 1321, 1321, 1762, 1268, 1036, 1036, 1036, 1036, 545, 545, 545, 545,
-    1436, 1532, 1544, 1544, 1544, 1544, 1544, 1401, 1544, 1407, 1407, 1407, 1407, 1132, 1147, 1114,
-    1042, 1042, 1042, 1042, 1042, 1042, 1704, 946, 1071, 1071, 1071, 1071, 496, 496, 496, 496,
-    1145, 1159, 1200, 1200, 1200, 1200, 1200, 1401, 1200, 1159, 1159, 1159, 1159, 991, 1204, 991
-];
-
 fn caption_advance(ch: char) -> f32 {
     let units = (ch as usize).checked_sub(32).and_then(|i| CAPTION_ADVANCES.get(i)).copied().unwrap_or(1104);
     f32::from(units) * 12.0 / 2048.0
@@ -532,6 +516,15 @@ fn erf(x: f32) -> f32 {
 mod tests {
     use super::*;
 
+    /// A list past the canvas's edge casts its shadow only on the canvas (reading under it
+    /// past the bottom panicked).
+    #[test]
+    fn an_open_lists_shadow_stays_on_the_canvas() {
+        let mut fb = Framebuffer::new(40, 30, 0xFFFF_FFFF);
+        open_list(&mut fb, crate::text::tahoma_cleartype(false), Rect::new(10, 5, 30, 28), &["A", "B"], 0);
+        assert_eq!((fb.width, fb.height, fb.pixels.len()), (40, 30, 1200));
+    }
+
     /// Every picture holds its states whole (the art's sizes against the table).
     #[test]
     fn every_part_holds_its_states() {
@@ -558,7 +551,7 @@ mod tests {
         assert_eq!(fb.get(37, 11) & 0xFF_FFFF, pic.pixels[11 * 13 + 6] & 0xFF_FFFF);
     }
 
-    /// Windows 7's Taskbar and Start Menu Properties, measured on the VM: a 414 x 461 window,
+    /// Windows 7's Taskbar and Start Menu Properties, measured on the contributor's VM: a 414 x 461 window,
     /// its client from (8, 30) 398 x 423, its X over 359 to 408 and rows 0 to 20.
     #[test]
     fn the_frame_is_windows_7s_sheet() {

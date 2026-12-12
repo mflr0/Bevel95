@@ -48,7 +48,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/task-progress-red-pm", include_bytes!("../assets/seven/task-progress-red-pm.rgba")),
     seven("seven/task-progress-marquee-pm", include_bytes!("../assets/seven/task-progress-marquee-pm.rgba")),
     // 121x80 cells of 2 bytes: the light Windows 7 draws in code over a running program's button
-    // under the pointer (its "colour hot-track"), measured on the Reference VM (Windows 7
+    // under the pointer (its "colour hot-track"), measured on the contributor's VM (Windows 7
     // Ultimate, Aero, 100%) from one-colour test pictures at every pointer column: for each pixel,
     // the share of the picture's colour and the share of white plus 64 (both of 255; a white share
     // below 0 darkens), the pixel then `bar * (255 - colour - white) + colour * c + 255 * white`
@@ -384,9 +384,49 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/jump-close-20", include_bytes!("../assets/seven/jump-close-20.rgba")),
     seven("seven/jump-close-24", include_bytes!("../assets/seven/jump-close-24.rgba")),
     seven("seven/jump-close-32", include_bytes!("../assets/seven/jump-close-32.rgba")),
+    // Windows 7's controls in Bevel95's property sheets (`core::aero_controls`): aero.msstyles' own
+    // 96-DPI pictures (IMAGE 516 Button.PushButton, 508 CheckBox, 517 RadioButton, 515 GroupBox, 527
+    // ComboBox.ReadOnly, 822 Tab.TabItem), straight alpha, their states one under the other.
+    seven("seven/aero-push-button", include_bytes!("../assets/seven/aero-push-button.rgba")),
+    seven("seven/aero-check-box", include_bytes!("../assets/seven/aero-check-box.rgba")),
+    seven("seven/aero-radio-button", include_bytes!("../assets/seven/aero-radio-button.rgba")),
+    seven("seven/aero-group-box", include_bytes!("../assets/seven/aero-group-box.rgba")),
+    seven("seven/aero-combo-readonly", include_bytes!("../assets/seven/aero-combo-readonly.rgba")),
+    seven("seven/aero-tab-item", include_bytes!("../assets/seven/aero-tab-item.rgba")),
+    // ScrollBar parts 1 (the arrow button, IMAGE 717, 20 states of 17, with its glyph 718, 20 of 13),
+    // 3 (the vertical thumb, 733, 5 of 22), 9 (its gripper, 724, 5 of 10) and 6 (the vertical
+    // track, 728, 5 rows of 14).
+    seven("seven/aero-scroll-arrow", include_bytes!("../assets/seven/aero-scroll-arrow.rgba")),
+    seven("seven/aero-scroll-glyph", include_bytes!("../assets/seven/aero-scroll-glyph.rgba")),
+    seven("seven/aero-scroll-thumb", include_bytes!("../assets/seven/aero-scroll-thumb.rgba")),
+    seven("seven/aero-scroll-gripper", include_bytes!("../assets/seven/aero-scroll-gripper.rgba")),
+    seven("seven/aero-scroll-track", include_bytes!("../assets/seven/aero-scroll-track.rgba")),
+    // Their caption's X (`core::aero_controls::frame`): aero.msstyles' DWM atlas (STREAM 971),
+    // DWMWindow parts 9 and 10 (the close button alone, in front and not, 4 states of 22; the
+    // atlas's ATLASRECT 8002), 12 (its 96-DPI glyph, 4 of 14) and 11 (the red glow round it when
+    // hot), straight alpha as the atlas holds them.
+    seven("seven/dwm-close", include_bytes!("../assets/seven/dwm-close.rgba")),
+    seven("seven/dwm-close-inactive", include_bytes!("../assets/seven/dwm-close-inactive.rgba")),
+    seven("seven/dwm-close-glyph", include_bytes!("../assets/seven/dwm-close-glyph.rgba")),
+    seven("seven/dwm-close-glow", include_bytes!("../assets/seven/dwm-close-glow.rgba")),
+    // Their caption's icon: Taskbar and Start Menu Properties' (imageres.dll icon group 80, 16 x 16,
+    // straight alpha; found by matching the contributor's VM's caption).
+    seven("seven/sheet-icon", include_bytes!("../assets/seven/sheet-icon.rgba")),
+    // The same icon as Windows 7 draws it on a frame without DWM (lighter): solved, colour and
+    // alpha, from the contributor's VM's sheet in front and behind (two known caption backgrounds).
+    seven("seven/sheet-icon-basic", include_bytes!("../assets/seven/sheet-icon-basic.rgba")),
+    // The same caption under Windows 7 Basic: aero.msstyles' Window parts 1 (IMAGE 934, the
+    // caption, 2 states), 7, 8 and 9 (941, 942, 940: the frame's left, right and bottom), 18 and 23
+    // (936, 943: the close button, 8 states) and its 96-DPI glyph (937).
+    seven("seven/basic-caption", include_bytes!("../assets/seven/basic-caption.rgba")),
+    seven("seven/basic-frame-left", include_bytes!("../assets/seven/basic-frame-left.rgba")),
+    seven("seven/basic-frame-right", include_bytes!("../assets/seven/basic-frame-right.rgba")),
+    seven("seven/basic-frame-bottom", include_bytes!("../assets/seven/basic-frame-bottom.rgba")),
+    seven("seven/basic-close", include_bytes!("../assets/seven/basic-close.rgba")),
+    seven("seven/basic-close-glyph", include_bytes!("../assets/seven/basic-close-glyph.rgba")),
     // The volume flyout (SndVol.exe -f, `core::seven::volume`): the slider's thumb (TrackBar part 8,
     // 917/918/919: its focused, hot and normal states, shrunk to the thumb's size as Windows 7 drew
-    // it, premultiplied), the wedge and ticks beside the slider (cut from the VM's captures at 96,
+    // it, premultiplied), the wedge and ticks beside the slider (cut from the contributor's VM's captures at 96,
     // 120, 144, 168 and 192 DPI), the device's picture (mmres.dll 3010) and the mute button's
     // (SndVol.exe 110, 111) at each scale's size, straight (the sizes Windows 7 shrank: from its
     // captures over the white face), and the device's and mute buttons' hot and pressed boxes
@@ -426,8 +466,8 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/vol-mute-box-192", include_bytes!("../assets/seven/vol-mute-box-192.rgba")),
     // The network flyout (VAN.dll, `core::seven::network`): the network's category (pnidui.dll 2400 home,
     // 2402 work, 2401 public, 2407 unidentified; 32 at 96 DPI, 48 above), the refresh icon (VAN.dll 6; 28 is
-    // Windows' shrink, cut from the VM's capture) and the refresh button under the pointer and pressed, icon
-    // included (hot rows then pressed rows, opaque), cut from the VM's captures.
+    // Windows' shrink, cut from the contributor's VM's capture) and the refresh button under the pointer and pressed, icon
+    // included (hot rows then pressed rows, opaque), cut from the contributor's VM's captures.
     seven("seven/net-home-32", include_bytes!("../assets/seven/net-home-32.rgba")),
     seven("seven/net-home-48", include_bytes!("../assets/seven/net-home-48.rgba")),
     seven("seven/net-work-32", include_bytes!("../assets/seven/net-work-32.rgba")),
@@ -446,7 +486,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/net-refresh-box-144", include_bytes!("../assets/seven/net-refresh-box-144.rgba")),
     seven("seven/net-refresh-box-168", include_bytes!("../assets/seven/net-refresh-box-168.rgba")),
     seven("seven/net-refresh-box-192", include_bytes!("../assets/seven/net-refresh-box-192.rgba")),
-    // The network flyout's Wi-Fi list (`core::seven::network`), drawn by the Windows 7 VM itself: Explorer::LISTVIEW
+    // The network flyout's Wi-Fi list (`core::seven::network`), drawn by the contributor's Windows 7 VM itself: Explorer::LISTVIEW
     // part 1 (hot, selected, selected and hot; 7x74 at every DPI), LISTVIEW 9 (the expando, expanded), Button 3 (the
     // check box: unchecked and checked, each normal, hot, pressed) and Button 1 (hot, pressed, default; at the Connect
     // button's size), and WlanMM.dll's signal pictures (3132 + bars, secured; 3142 + bars, open) at 24, 32 and 48.
@@ -541,44 +581,4 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/wifi-signal-open-4-48", include_bytes!("../assets/seven/wifi-signal-open-4-48.rgba")),
     seven("seven/wifi-signal-5-48", include_bytes!("../assets/seven/wifi-signal-5-48.rgba")),
     seven("seven/wifi-signal-open-5-48", include_bytes!("../assets/seven/wifi-signal-open-5-48.rgba")),
-    // Windows 7's controls in Bevel95's property sheets (`core::aero_controls`): aero.msstyles' own
-    // 96-DPI pictures (IMAGE 516 Button.PushButton, 508 CheckBox, 517 RadioButton, 515 GroupBox, 527
-    // ComboBox.ReadOnly, 822 Tab.TabItem), straight alpha, their states one under the other.
-    seven("seven/aero-push-button", include_bytes!("../assets/seven/aero-push-button.rgba")),
-    seven("seven/aero-check-box", include_bytes!("../assets/seven/aero-check-box.rgba")),
-    seven("seven/aero-radio-button", include_bytes!("../assets/seven/aero-radio-button.rgba")),
-    seven("seven/aero-group-box", include_bytes!("../assets/seven/aero-group-box.rgba")),
-    seven("seven/aero-combo-readonly", include_bytes!("../assets/seven/aero-combo-readonly.rgba")),
-    seven("seven/aero-tab-item", include_bytes!("../assets/seven/aero-tab-item.rgba")),
-    // ScrollBar parts 1 (the arrow button, IMAGE 717, 20 states of 17, with its glyph 718, 20 of 13),
-    // 3 (the vertical thumb, 733, 5 of 22), 9 (its gripper, 724, 5 of 10) and 6 (the vertical
-    // track, 728, 5 rows of 14).
-    seven("seven/aero-scroll-arrow", include_bytes!("../assets/seven/aero-scroll-arrow.rgba")),
-    seven("seven/aero-scroll-glyph", include_bytes!("../assets/seven/aero-scroll-glyph.rgba")),
-    seven("seven/aero-scroll-thumb", include_bytes!("../assets/seven/aero-scroll-thumb.rgba")),
-    seven("seven/aero-scroll-gripper", include_bytes!("../assets/seven/aero-scroll-gripper.rgba")),
-    seven("seven/aero-scroll-track", include_bytes!("../assets/seven/aero-scroll-track.rgba")),
-    // Their caption's X (`core::aero_controls::frame`): aero.msstyles' DWM atlas (STREAM 971),
-    // DWMWindow parts 9 and 10 (the close button alone, in front and not, 4 states of 22; the
-    // atlas's ATLASRECT 8002), 12 (its 96-DPI glyph, 4 of 14) and 11 (the red glow round it when
-    // hot), straight alpha as the atlas holds them.
-    seven("seven/dwm-close", include_bytes!("../assets/seven/dwm-close.rgba")),
-    seven("seven/dwm-close-inactive", include_bytes!("../assets/seven/dwm-close-inactive.rgba")),
-    seven("seven/dwm-close-glyph", include_bytes!("../assets/seven/dwm-close-glyph.rgba")),
-    seven("seven/dwm-close-glow", include_bytes!("../assets/seven/dwm-close-glow.rgba")),
-    // Their caption's icon: Taskbar and Start Menu Properties' (imageres.dll icon group 80, 16 x 16,
-    // straight alpha; found by matching the VM's caption).
-    seven("seven/sheet-icon", include_bytes!("../assets/seven/sheet-icon.rgba")),
-    // The same icon as Windows 7 draws it on a frame without DWM (lighter): solved, colour and
-    // alpha, from the VM's sheet in front and behind (two known caption backgrounds).
-    seven("seven/sheet-icon-basic", include_bytes!("../assets/seven/sheet-icon-basic.rgba")),
-    // The same caption under Windows 7 Basic: aero.msstyles' Window parts 1 (IMAGE 934, the
-    // caption, 2 states), 7, 8 and 9 (941, 942, 940: the frame's left, right and bottom), 18 and 23
-    // (936, 943: the close button, 8 states) and its 96-DPI glyph (937).
-    seven("seven/basic-caption", include_bytes!("../assets/seven/basic-caption.rgba")),
-    seven("seven/basic-frame-left", include_bytes!("../assets/seven/basic-frame-left.rgba")),
-    seven("seven/basic-frame-right", include_bytes!("../assets/seven/basic-frame-right.rgba")),
-    seven("seven/basic-frame-bottom", include_bytes!("../assets/seven/basic-frame-bottom.rgba")),
-    seven("seven/basic-close", include_bytes!("../assets/seven/basic-close.rgba")),
-    seven("seven/basic-close-glyph", include_bytes!("../assets/seven/basic-close-glyph.rgba")),
 ];

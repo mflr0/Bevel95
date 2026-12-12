@@ -291,8 +291,10 @@ const LEGACY_FILES: &str = include_str!("../../../tools/legacy-files.txt");
 /// The files Bevel95 and its programs write into the data folder, which Remove deletes (and
 /// with them gone, the folder itself goes; files the owner put there stay, and so does it).
 /// docs/files.md lists the same.
-const DATA_FILES: [&str; 30] = [
+const DATA_FILES: [&str; 31] = [
     "settings.txt",
+    // Program Manager's groups and window (the Windows 3.1 look, `bevel_core::progman::state`).
+    "progman.txt",
     // Which notification icons show (GitHub issue 13, `bevel_core::tray_choice::FILE`).
     "notification-icons.txt",
     "desktop.txt",
@@ -3362,8 +3364,9 @@ mod tests {
         }
         // Not data files: a shortcut's target in a test, and the end of "bevel95.old.log"
         // (the log is renamed with that extension), and the extension of the desktop's New Text
-        // Document.
-        for other in ["notes.txt", "old.log", ".txt"] {
+        // Document; and a live test's record (`winkit::elevate`), written only by a scratch portable
+        // copy, never by an installed one.
+        for other in ["notes.txt", "old.log", ".txt", "elevation-test.txt"] {
             named.remove(other);
         }
         assert!(named.contains("programs.txt") && named.contains("programs.old.txt"), "{named:?}");
@@ -4304,10 +4307,10 @@ mod tests {
         let bundle = Bundle::of(&one, &to).unwrap();
         assert!(bundle.packed);
         assert_eq!(bundle.bar, b"MZ bar 1", "the bar is the front part only");
-        assert_eq!(bundle.programs.len(), 10, "all ten companions");
+        assert_eq!(bundle.programs.len(), 11, "all eleven companions");
         assert_eq!(bundle.art.as_deref(), Some(test_art()), "and the shared art file");
         let staged = stage_all(&bundle, &to, true).unwrap();
-        assert_eq!(staged.len(), 12, "the bar, the art file and the ten companions");
+        assert_eq!(staged.len(), 13, "the bar, the art file and the eleven companions");
         assert_eq!(staged.iter().filter(|s| s.shown == package::ART && s.target == to.join("bevel95.dat")).count(), 1);
         for s in &staged {
             s.commit().unwrap();

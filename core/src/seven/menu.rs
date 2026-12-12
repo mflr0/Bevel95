@@ -232,8 +232,11 @@ pub enum Hot {
     Search,
     /// The user's name is entry 0; the right column's entries follow, separators counted.
     Right(usize),
+    /// Shut down (under the Vista style: the power button), its arrow (Vista's arrow button).
     ShutDown,
     ShutDownArrow,
+    /// Vista's lock button (the Vista style's Start menu only).
+    Lock,
     /// While the menu searches: a result's spot, by its index in `search::Layout::spots`.
     Result(usize),
 }
@@ -256,7 +259,7 @@ pub struct SevenMenu {
     pub hot: Option<Hot>,
     /// The part under the pointer is held down.
     pub pressed: bool,
-    /// The menu's height in rows (the owner's at 100%: [`MEASURED_H`]); under Aero its window is
+    /// The menu's height in rows (the contributor's at 100%: [`MEASURED_H`]); under Aero its window is
     /// `Geo::top` rows taller, the tile standing above it.
     pub height: i32,
     /// The scale it is drawn for.
@@ -266,6 +269,11 @@ pub struct SevenMenu {
     pub tile: bool,
     /// Bevel95's own "Thicker lines at larger sizes" (brief 120, step 4; Windows 7 never did this).
     pub thick: bool,
+    /// Windows Vista's Start menu instead (2026-12-09): the same entries' model, laid out and painted
+    /// by `vista_start` (at 100% only); `false` for Windows 7's.
+    pub vista: bool,
+    /// Vista: the right column's entry (counted as `Hot::Right`) that shows a fold-out arrow.
+    pub arrow_entry: Option<usize>,
     /// Under Aero: the theme's composited pictures (`StartPanelComposited`), whose glass parts let
     /// through what the menu is painted on (the caller lays the painting over DWM's glass:
     /// `glass::on_glass`), and the right column's letters as Windows draws letters on glass.
@@ -293,6 +301,8 @@ impl Default for SevenMenu {
             dpi: Dpi::P100,
             tile: true,
             thick: false,
+            vista: false,
+            arrow_entry: None,
             aero: false,
             search: None,
         }
@@ -327,6 +337,8 @@ pub struct MenuLayout {
     /// (767), as tall as the search box and its ring.
     pub shut_down: Rect,
     pub shut_down_arrow: Rect,
+    /// Vista's lock button (empty in Windows 7's menu).
+    pub lock: Rect,
     /// All Programs opened in place: the rows' area (the pane above the line), each row shown (its
     /// index in `List::rows` and its row, cut to the area), its picture's box, and the scroll bar
     /// when the rows do not all fit.
@@ -391,11 +403,11 @@ pub fn top_after_opening(list: &List, i: usize, page: usize) -> usize {
 
 /// All Programs' rows' area, each row shown (its index and its row), its pictures' boxes and its
 /// scroll bar.
-type ListParts = (Rect, Vec<(usize, Rect)>, Vec<Rect>, Option<ListScroll>);
+pub(crate) type ListParts = (Rect, Vec<(usize, Rect)>, Vec<Rect>, Option<ListScroll>);
 
 /// The rows of All Programs opened in place, its pictures' boxes and its scroll bar, for `list`
 /// in a menu whose line above Back is `line_row`.
-fn list_layout(g: &Geo, list: &List, line_row: i32) -> ListParts {
+pub(crate) fn list_layout(g: &Geo, list: &List, line_row: i32) -> ListParts {
     let area = Rect::new(PANE_X, g.top + FIRST_ROW, g.pane_w, line_row - g.top - FIRST_ROW);
     let page = ((area.h / g.list_pitch).max(1)) as usize;
     let total = list.rows.len();
@@ -432,7 +444,7 @@ fn list_layout(g: &Geo, list: &List, line_row: i32) -> ListParts {
 
 /// The rows an entry list of the right column takes: each entry's row and each separator's first
 /// row, from `first`.
-fn entries_from(g: &Geo, right: &[RightEntry], first: i32) -> (Vec<Rect>, Vec<i32>) {
+pub(crate) fn entries_from(g: &Geo, right: &[RightEntry], first: i32) -> (Vec<Rect>, Vec<i32>) {
     let x = g.left_w + 7;
     let (w, h) = (g.right_w - 13, g.entry_pitch - 2);
     let mut rows = vec![Rect::new(x, first, w, h)];
@@ -455,6 +467,9 @@ fn entries_from(g: &Geo, right: &[RightEntry], first: i32) -> (Vec<Rect>, Vec<i3
 
 /// The layout of `menu` standing on a taskbar whose top row is `bar_top`.
 pub fn layout(menu: &SevenMenu, bar_top: i32) -> MenuLayout {
+    if menu.vista {
+        return crate::vista_start::layout(menu, bar_top);
+    }
     let mut g = Geo::of(menu.dpi);
     g.thick = super::thick_lines(menu.dpi, menu.thick);
     g.aero = menu.aero;
@@ -500,6 +515,7 @@ pub fn layout(menu: &SevenMenu, bar_top: i32) -> MenuLayout {
         tile,
         shut_down: Rect::new(shut_x, band_top + 11, shut_w, g.box_h + 2),
         shut_down_arrow: Rect::new(shut_x + shut_w, band_top + 11, arrow_w, g.box_h + 2),
+        lock: Rect::default(),
     }
 }
 
@@ -826,7 +842,7 @@ pub fn part_at(g: &Geo, x: i32, y: i32, h: i32) -> u32 {
     let sy = row_t(y - y0, ph, pic.h, m.2, m.3, g.thick);
     // Basic: the window's shape is cut by the pictures' alpha: the one pixel of them neither
     // opaque nor see-through (781's (2, 1), alpha 2) shows the desktop unchanged in every capture
-    // of the owner's at 100..200% (brief 125), as a shape cut where a picture is not wholly opaque
+    // of the contributor's at 100..200% (brief 125), as a shape cut where a picture is not wholly opaque
     // would. Aero: the glass shows through them (the shape is where they are wholly see-through).
     let p = pic.px(sx, sy);
     if !a && p >> 24 < 255 { 0 } else { p }
@@ -841,7 +857,7 @@ pub(super) fn capitals(font: &Font) -> (i32, i32) {
 
 /// Paints `text` with its capitals centred in the rows of `r` (the odd row below), from column `x`
 /// (at 100% the rows measured on the owner's PC).
-fn text_in(fb: &mut Framebuffer, font: &Font, x: i32, r: Rect, s: &str, color: u32) {
+pub(crate) fn text_in(fb: &mut Framebuffer, font: &Font, x: i32, r: Rect, s: &str, color: u32) {
     let (top, cap) = capitals(font);
     font.draw(fb, x, r.y + (r.h - cap - 1) / 2 - top, s, color);
 }
@@ -912,7 +928,7 @@ fn paint_search_box(fb: &mut Framebuffer, g: &Geo, r: Rect, state: i32) {
 /// theme's track, thumb with its gripper, and arrow glyphs; the arrow buttons' faces show only
 /// under the pointer, which this version does not draw: PROVISIONAL). Drawn inside the rows' area
 /// only (a row cut by the area's foot shows its top).
-fn paint_list(fb: &mut Framebuffer, menu: &SevenMenu, list: &List, l: &MenuLayout) {
+pub(crate) fn paint_list(fb: &mut Framebuffer, menu: &SevenMenu, list: &List, l: &MenuLayout) {
     let g = &l.geo;
     let a = l.list_area;
     if a.w <= 0 || a.h <= 0 {
@@ -928,7 +944,11 @@ fn paint_list(fb: &mut Framebuffer, menu: &SevenMenu, list: &List, l: &MenuLayou
         let row = &list.rows[*i];
         if menu.hot == Some(Hot::ListRow(*i)) {
             let full = Rect::new(r.x + 2, r.y, r.w - 4, g.list_pitch);
-            nine(&mut sub, LIST_HOT, 0, at(full), (3, 3, 3, 3), g.thick);
+            if menu.vista {
+                crate::vista_start::paint_hot(&mut sub, at(full));
+            } else {
+                nine(&mut sub, LIST_HOT, 0, at(full), (3, 3, 3, 3), g.thick);
+            }
         }
         let b = at(*icon_box);
         if let Some(icon) = &row.icon {
@@ -936,7 +956,12 @@ fn paint_list(fb: &mut Framebuffer, menu: &SevenMenu, list: &List, l: &MenuLayou
         }
         // (5 columns after the picture at every measured scale)
         let name_x = b.right() + 5;
-        line_in(&mut sub, font, Line::List, q, name_x, at(Rect::new(r.x, r.y, r.w, g.list_pitch)), &row.name, LIST_TEXT);
+        if menu.vista {
+            // (Vista: the cell's top 2 below the row's, measured)
+            font.draw(&mut sub, name_x, r.y - a.y + 2, &row.name, LIST_TEXT);
+        } else {
+            line_in(&mut sub, font, Line::List, q, name_x, at(Rect::new(r.x, r.y, r.w, g.list_pitch)), &row.name, LIST_TEXT);
+        }
     }
     if let Some(s) = l.scroll {
         nine(&mut sub, SCROLL_TRACK, 0, at(s.bar), (10, 3, 0, 0), g.thick);
@@ -964,6 +989,9 @@ fn paint_list(fb: &mut Framebuffer, menu: &SevenMenu, list: &List, l: &MenuLayou
 /// (0, 0), its letters Windows 7's own at the menu's scale (`Dpi::letters`). The rounded corners
 /// show what `fb` held there (brief 125).
 pub fn paint(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
+    if menu.vista {
+        return crate::vista_start::paint(fb, menu, l);
+    }
     let (font, italic) = (menu.dpi.letters(false), menu.dpi.letters(true));
     let g = &l.geo;
     let h = menu.height + g.top;

@@ -33,6 +33,9 @@ pub struct Config {
     pub programs: Shown,
     /// What a lone press of the Windows key opens (Bevel95 Settings, Taskbar page).
     pub windows_key: WindowsKey,
+    /// What Windows key + E opens while Bevel95's bar shows and the look has Bevel95's own folder
+    /// windows (Bevel95 Settings, Taskbar page; 2026-12-09).
+    pub win_e: WinE,
     /// A program's windows share one task button (Bevel95 Settings, Taskbar page: Windows XP's
     /// "Group similar taskbar buttons"); off, one button per window, as in 95, 98 and 2000.
     pub group: bool,
@@ -76,6 +79,8 @@ pub struct Config {
     /// the classic looks' size. Written only when the person chooses a size in that style.
     pub scale_xp: Option<Scale>,
     pub scale_7: Option<Scale>,
+    /// The Vista style's size (`scale_vista`, 2026-12-09): its 1x picture enlarged by whole sizes.
+    pub scale_vista: Option<Scale>,
     /// `seven_thick_lines = yes`: Bevel95's own "Thicker lines at larger sizes" under the 7 style
     /// (brief 120, step 4; Bevel95 Settings, General page): from 1.5 the theme pictures' one-pixel
     /// margin lines drawn 2 wide, from 3 three wide. Windows 7 never did this. Off unless switched on;
@@ -110,9 +115,11 @@ pub struct Config {
 /// The line of settings.txt that keeps the size of the bar style `style`.
 pub fn scale_key(style: crate::theme::BarStyle) -> &'static str {
     match style {
-        crate::theme::BarStyle::Classic => "scale",
+        // 3.1's windows and desktop are the classic looks' size.
+        crate::theme::BarStyle::Classic | crate::theme::BarStyle::Win31 => "scale",
         crate::theme::BarStyle::Xp => "scale_xp",
         crate::theme::BarStyle::Seven => "scale_7",
+        crate::theme::BarStyle::Vista => "scale_vista",
     }
 }
 
@@ -126,18 +133,20 @@ impl Config {
     /// The size set for the bar style `style` (`None`: automatic).
     pub fn scale_of(&self, style: crate::theme::BarStyle) -> Option<Scale> {
         match style {
-            crate::theme::BarStyle::Classic => self.scale,
+            crate::theme::BarStyle::Classic | crate::theme::BarStyle::Win31 => self.scale,
             crate::theme::BarStyle::Xp => self.scale_xp,
             crate::theme::BarStyle::Seven => self.scale_7,
+            crate::theme::BarStyle::Vista => self.scale_vista,
         }
     }
 
     /// Sets the size of the bar style `style` (the others kept).
     pub fn set_scale_of(&mut self, style: crate::theme::BarStyle, scale: Option<Scale>) {
         match style {
-            crate::theme::BarStyle::Classic => self.scale = scale,
+            crate::theme::BarStyle::Classic | crate::theme::BarStyle::Win31 => self.scale = scale,
             crate::theme::BarStyle::Xp => self.scale_xp = scale,
             crate::theme::BarStyle::Seven => self.scale_7 = scale,
+            crate::theme::BarStyle::Vista => self.scale_vista = scale,
         }
     }
 
@@ -229,6 +238,33 @@ impl WindowsKey {
     }
 }
 
+/// What Windows key + E opens (`win_e` in settings.txt, 2026-12-09): Bevel95's own Windows Explorer
+/// on My Computer (classic, the default) while the bar shows and the look has Bevel95's own folder
+/// windows (the classic looks; XP with its own folder windows), or always Windows' own File Explorer
+/// (windows). Shift+Win+E is always Windows' own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WinE {
+    #[default]
+    Classic,
+    Windows,
+}
+
+impl WinE {
+    pub const ALL: [WinE; 2] = [WinE::Classic, WinE::Windows];
+
+    /// The name in settings.txt.
+    pub fn setting(self) -> &'static str {
+        match self {
+            WinE::Classic => "classic",
+            WinE::Windows => "windows",
+        }
+    }
+
+    pub fn from_setting(value: &str) -> Option<WinE> {
+        WinE::ALL.into_iter().find(|w| w.setting().eq_ignore_ascii_case(value.trim()))
+    }
+}
+
 /// The two Start Menu Settings of Windows 2000 that Bevel95 carries out (its Advanced page).
 /// Only the Windows 2000 look uses them: Windows 98's Start menu always has both entries,
 /// Windows 95's neither.
@@ -286,6 +322,7 @@ impl Default for Config {
             desktop: true,
             programs: Shown::Everything,
             windows_key: WindowsKey::Find,
+            win_e: WinE::Classic,
             group: true,
             quick_search: QuickSearch::Programs,
             battery_percent: false,
@@ -302,6 +339,7 @@ impl Default for Config {
             bar_style: crate::theme::BarStyle::Classic,
             scale_xp: None,
             scale_7: None,
+            scale_vista: None,
             seven_thick_lines: false,
             seven_aero: false,
             seven_color: crate::seven::glass::Colorization::default(),
@@ -405,6 +443,11 @@ programs = everything
 # starts the program or does the thing found) or start (the Start menu). Ctrl+Esc always opens the Start
 # menu.
 windows_key = find
+
+# What Windows key + E opens while Bevel95's bar shows, in the looks with Bevel95's own folder
+# windows (95, 98, 2000; XP with xp_folders = own): classic (Bevel95's Windows Explorer on My
+# Computer) or windows (Windows' own File Explorer). Shift+Win+E always opens Windows' own.
+win_e = classic
 
 # Task buttons: yes gives a program's windows one button (as Windows XP's \"Group similar
 # taskbar buttons\"), no gives every window a button of its own (as Windows 95, 98 and 2000).
@@ -563,6 +606,10 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
                 Some(key) => config.windows_key = key,
                 None => warn("windows_key must be find or start"),
             },
+            "win_e" => match WinE::from_setting(&value) {
+                Some(w) => config.win_e = w,
+                None => warn("win_e must be classic or windows"),
+            },
             "quick_search" => match QuickSearch::from_setting(&value) {
                 Some(q) => config.quick_search = q,
                 None => warn("quick_search must be programs or everything"),
@@ -627,10 +674,11 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
             // A fresh portable copy's request for the first-launch welcome (`welcome::wanted` reads
             // it; OK takes the line away).
             "welcome" => {}
-            "scale" | "scale_xp" | "scale_7" => {
+            "scale" | "scale_xp" | "scale_7" | "scale_vista" => {
                 let style = match key.as_str() {
                     "scale_xp" => crate::theme::BarStyle::Xp,
                     "scale_7" => crate::theme::BarStyle::Seven,
+                    "scale_vista" => crate::theme::BarStyle::Vista,
                     _ => crate::theme::BarStyle::Classic,
                 };
                 match value.as_str() {
@@ -756,6 +804,20 @@ mod tests {
         assert_eq!((c.programs, w.len()), (Shown::Everything, 1));
         for shown in Shown::ALL {
             assert_eq!(parse(&with_setting(DEFAULT_FILE, "programs", shown.setting())).0.programs, shown);
+        }
+    }
+
+    /// `win_e` (2026-12-09): classic by default (also in a file from before it), either word in any
+    /// case, a wrong word warned of and the default kept.
+    #[test]
+    fn reads_what_win_e_opens() {
+        assert_eq!(parse("era = win98\n").0.win_e, WinE::Classic);
+        assert_eq!(parse("win_e = Windows\n").0.win_e, WinE::Windows);
+        let (c, w) = parse("win_e = explorer\n");
+        assert_eq!((c.win_e, w.len()), (WinE::Classic, 1));
+        assert_eq!(parse(DEFAULT_FILE).0.win_e, WinE::Classic);
+        for w in WinE::ALL {
+            assert_eq!(parse(&with_setting(DEFAULT_FILE, "win_e", w.setting())).0.win_e, w);
         }
     }
 

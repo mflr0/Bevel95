@@ -50,6 +50,10 @@ pub const MENU_CLASS: &str = "Bevel95Menu";
 
 /// Hovering a submenu entry this long opens it (Windows' default menu show delay is 400).
 const HOVER_MS: u32 = 300;
+/// XP's Start menu and its fold-outs (2026-12-09): the XP Reference PC's MenuShowDelay, 400 (read
+/// there; the emulated PC took 1.1 to 1.4 s to show the first pixel of a fold-out, fading it in
+/// over about 0.4 s: its slowness, PROVISIONAL).
+const XP_HOVER_MS: u32 = 400;
 const HOVER_TIMER: usize = 1;
 /// A scrolling menu steps while the pointer rests on one of its strips (`paint::scroll_pace`).
 const SCROLL_TIMER: usize = 2;
@@ -60,6 +64,9 @@ const FADE_TIMER: usize = 3;
 /// shows the menu as it stands once the change being handled is complete. Private to the menu
 /// window's class.
 const WM_MENU_PRESENT: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 1;
+/// 7's Start menu's glass was read on the glass's thread (`seven_glass_read`). It only paints, as
+/// `WM_MENU_PRESENT`. (`start_search::WM_SEARCH_FILES` is `WM_APP + 2`.)
+const WM_MENU_GLASS: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 3;
 
 /// What a menu is for, which decides what choosing an entry does.
 #[derive(Clone, Debug)]
@@ -84,6 +91,10 @@ pub enum Kind {
     Windows(Vec<u64>),
     /// A task button's right-click menu for its one window: entries are `window_menu` ones.
     WindowMenu(u64),
+    /// Windows 3.1's system menu on a minimized window's icon (2026-12-10): `window_menu`'s
+    /// entries, then Switch To...; with the window remembered whole (`win31::target_of`): a command
+    /// for a window that is no longer the same does nothing (the review's finding 10).
+    Win31System(u64, Option<bevel_core::win31::session::Target>),
     /// A task button's right-click menu for its several windows: `window_menu` group entries.
     GroupMenu(Vec<u64>),
     /// The Start menu: entry i is `start::entry_at(era, i)`.
@@ -94,10 +105,14 @@ pub enum Kind {
     /// Windows 7's Start menu (brief 114): entry i is `seven_start::item_at(menu, i)`; the
     /// often-used programs' targets, in the menu's order.
     SevenStart(Vec<String>),
+    /// Vista's power menu (its Start menu's arrow button): entry i is `seven_start::vista_power_at(i)`.
+    VistaPower,
     /// A folder of the Programs or Favorites menus, by entry indices from that menu down.
     Folder(Tree, Vec<usize>),
     /// Your recently opened documents.
     Documents(Vec<Item>),
+    /// XP's My Recent Documents (2026-12-09): entry i is document i (no "My Documents" row).
+    XpDocuments(Vec<Item>),
     /// Settings, or Find (Search): entry i opens `start::fixed_target(entry, era, i)`.
     Fixed(StartEntry),
     /// The speaker's right-click menu: Open Volume Controls, Adjust Audio Properties.
@@ -120,9 +135,10 @@ pub enum Kind {
     /// The desktop's Bevel95 submenu (true: it starts with "Updated version available!").
     DesktopOwn(bool),
     /// The menu on the selected desktop icons, of these kinds: entry i is
-    /// `bevel_core::desktop::item_at(kinds, i)`, carried out on the icons of the ticket
-    /// (`desktop::targets_of`), the selection when the menu opened.
-    DesktopItem(Vec<bevel_core::desktop::ItemKind>, u32),
+    /// `bevel_core::desktop::desktop_item_at_offering(kinds, offer, i)`, carried out on the icons of
+    /// the ticket (`desktop::targets_of`), the selection when the menu opened; the offer of Run as
+    /// administrator as it was found when the menu opened (GitHub issue 51).
+    DesktopItem(Vec<bevel_core::desktop::ItemKind>, u32, bevel_core::elevate::Offer),
     /// Bevel95's own icon's menu in Windows' notification area: entry i is
     /// `bevel_core::tray_icon::command_at(i)`.
     OwnIcon,
@@ -359,6 +375,31 @@ pub fn open_window_list(bar: HWND, index: usize) {
     open_root(bar, Kind::Windows(windows), menu, MenuStyle::Cascade, at);
 }
 
+/// Switch To... in 3.1's system menu (after the window menu's seven and a separator).
+const WIN31_SWITCH_TO: usize = 8;
+
+/// Windows 3.1's system menu of a minimized window's icon on the desktop (capture 34): Restore,
+/// Move, Size, Minimize, Maximize (grayed as Windows' own rule says for that window), Close, Switch
+/// To...; opened above the icon whose picture's top left is at (x, y) (screen pixels), its first
+/// entry chosen, as 3.1 opened it at a click.
+pub fn open_win31_system_menu(bar: HWND, window: u64, x: i32, y: i32) {
+    let mut menu = window_menu::menu(bevel_core::theme::Era::Win95, window_list::window_state(window as HWND));
+    for (i, e) in menu.entries.iter_mut().enumerate() {
+        e.bold = false;
+        // An icon's Move and Size are grayed (capture 34): a window parked off the screen is never
+        // moved or sized from here (the review's finding 12b).
+        if matches!(window_menu::command_at(i), Some(window_menu::WindowCommand::Move | window_menu::WindowCommand::Size)) {
+            e.disabled = true;
+        }
+    }
+    menu.entries.push(MenuEntry::separator());
+    menu.entries.push(MenuEntry::item("S&witch To...\tCtrl+Esc", None));
+    menu.show_keys = true;
+    menu.hover = Some(0);
+    let target = crate::win31::target_of(window);
+    open_root(bar, Kind::Win31System(window, target), menu, MenuStyle::Win31, At::Above(x, y));
+}
+
 /// Opens the right-click menu of task button `index` at screen point (x, y): its window's
 /// own menu, or the group menu for a button with several windows.
 pub fn open_task_menu(bar: HWND, index: usize, x: i32, y: i32) {
@@ -429,12 +470,17 @@ pub fn open_desktop_item_menu(bar: HWND, x: i32, y: i32, ticket: u32) {
     let Some(era) = with_app(|app| app.era) else {
         return;
     };
-    let kinds: Vec<_> = crate::desktop::targets_of(ticket).iter().map(|t| t.kind).collect();
+    let targets = crate::desktop::targets_of(ticket);
+    let kinds: Vec<_> = targets.iter().map(|t| t.kind).collect();
     if kinds.is_empty() {
         return;
     }
-    let menu = Menu { show_keys: era.always_shows_keys(), ..bevel_core::desktop::desktop_item_menu(era, &kinds, crate::desktop::recycle_full()) };
-    open_root(bar, Kind::DesktopItem(kinds, ticket), menu, MenuStyle::Popup, At::Point(x, y));
+    // Today's Windows' Run as administrator (and with Shift Run as different user) on one program
+    // file or a shortcut to one (GitHub issue 51; a shortcut read within `elevate::MENU_PATIENCE`).
+    let chosen: Vec<(String, bevel_core::desktop::ItemKind)> = targets.into_iter().map(|t| (t.id, t.kind)).collect();
+    let offer = bevel_winkit::elevate::offer_for(&chosen);
+    let menu = Menu { show_keys: era.always_shows_keys(), ..bevel_core::desktop::desktop_item_menu_offering(era, &kinds, crate::desktop::recycle_full(), offer) };
+    open_root(bar, Kind::DesktopItem(kinds, ticket, offer), menu, MenuStyle::Popup, At::Point(x, y));
 }
 
 /// Opens the menu of Bevel95's own icon in Windows' notification area for a right click at
@@ -502,6 +548,14 @@ pub fn open_start(bar: HWND, by_keyboard: bool) {
     // The room above the Start button, in the look's pixels (the later Windows' menus shorten to
     // it: the review of brief 112, finding 3).
     let room = with_app(|app| app.scale.old_fit(button.y - app.monitor.top)).unwrap_or(bevel_core::xp_start::HEIGHT);
+    // Vista's own Start menu (2026-12-09): laid out at 100% in the look's pixels, enlarged whole
+    // with the bar above size 1.
+    if with_app(|app| app.vista()).unwrap_or(false) {
+        let (kind, mut menu) = vista_start_menu(room);
+        menu.show_keys = by_keyboard;
+        open_root(bar, kind, menu, MenuStyle::SevenStart, At::StartButton(button));
+        return;
+    }
     if let Some(dpi) = with_app(|app| app.seven_menu_dpi()).flatten() {
         // Windows 7's menu is laid out and drawn at the scale, in the screen's own pixels (brief
         // 119): its room is the screen's rows above the button.
@@ -590,6 +644,27 @@ fn seven_start_menu(room: i32, dpi: bevel_core::seven::Dpi) -> (Kind, Menu) {
     (Kind::SevenStart(often.into_iter().map(|(_, t)| t).collect()), menu)
 }
 
+/// Windows Vista's Start menu (2026-12-09): the 7 menu's often-used programs and pictures (Vista's
+/// pinned Internet and E-mail not built), Vista's entries without Games (as the 7 style leaves it
+/// out: today's Windows has no such place), for a room `room` rows high at 100%.
+fn vista_start_menu(room: i32) -> (Kind, Menu) {
+    use bevel_core::seven_start;
+    let often: Vec<(String, String)> = crate::often::top(12);
+    let (_, p) = seven_start::vista_fit(often.len(), room, false);
+    let often: Vec<(String, String)> = often.into_iter().take(p).collect();
+    let files: Vec<String> = often.iter().map(|(_, t)| t.clone()).chain([crate::seven_store::DEFAULT_PROGRAM.to_string()]).collect();
+    crate::seven_store::want(crate::seven_store::Asker::Menu, &files);
+    let rows: Vec<(String, Option<bevel_core::fb::Icon>)> = often
+        .iter()
+        .map(|(n, t)| {
+            let own = is_media_player(t).then(|| bevel_core::style_pictures::seven_media_player(32));
+            (n.clone(), own.or_else(|| crate::seven_store::picture_or_default(t)))
+        })
+        .collect();
+    let menu = seven_start::vista_menu(&start_menu::user_name(), &rows, room, false);
+    (Kind::SevenStart(often.into_iter().map(|(_, t)| t).collect()), menu)
+}
+
 /// A picture with every pixel doubled (the shell's 16×16 as XP's 32×32 places).
 fn doubled(icon: &bevel_core::fb::Icon) -> bevel_core::fb::Icon {
     let (w, h) = (icon.width * 2, icon.height * 2);
@@ -615,7 +690,8 @@ fn start_menu_shown(era: Era, opts: bevel_core::config::StartOptions, small: boo
 /// Under 7 above 2 (2026-12-08) Windows 7's menus are laid out at the measured size and enlarged by
 /// its factor (`App::seven_factor`; 1 up to 2).
 fn popup_scale(app: &crate::bar::App, style: MenuStyle) -> Scale {
-    if is_seven(style) { app.seven_factor() } else { app.scale }
+    // (Vista's, 2026-12-09: their 100% picture enlarged whole, as its bar)
+    if is_seven(style) && !app.vista() { app.seven_factor() } else { app.scale }
 }
 
 fn is_seven(style: MenuStyle) -> bool {
@@ -626,16 +702,19 @@ fn is_seven(style: MenuStyle) -> bool {
 /// Windows 7's menus above 2, whose pictures are drawn at the measured size and enlarged with the
 /// menu (2026-12-08), so 1.
 fn finals_scale(app: &crate::bar::App, style: MenuStyle) -> Scale {
-    if is_seven(style) { Scale::ONE } else { popup_scale(app, style) }
+    if is_seven(style) && !app.vista() { Scale::ONE } else { popup_scale(app, style) }
 }
 
 /// Under the 7 style (brief 120): Windows' own popup menus in Windows 7's look, and a stack's list
 /// of windows as Windows 7 Basic's dark list, both at the scale in the screen's own pixels. Every
 /// other menu, and every menu under the other styles, keeps its style.
 fn seven_look(kind: &Kind, style: MenuStyle, menu: &mut Menu) -> MenuStyle {
-    let Some(dpi) = with_app(|app| app.seven_menu_dpi()).flatten() else {
+    // Under the Vista style (2026-12-09) the same menus at 100% in Vista's pictures.
+    let vista = with_app(|app| app.vista()).unwrap_or(false);
+    let Some(dpi) = with_app(|app| app.seven_menu_dpi()).flatten().or(vista.then_some(bevel_core::seven::Dpi::P100)) else {
         return style;
     };
+    menu.vista = vista;
     let seven = match (kind, style) {
         (Kind::Windows(_), _) => MenuStyle::SevenList,
         (_, MenuStyle::Popup) => MenuStyle::SevenPopup,
@@ -759,7 +838,7 @@ fn show_root(bar: HWND, kind: Kind, menu: Menu, style: MenuStyle, layout: MenuLa
     let mut menu = menu;
     let scale = with_app(|app| finals_scale(app, style)).unwrap_or_default();
     let finals = start_finals(&kind, &mut menu, &layout, scale);
-    let aero = seven_glass(bar, &menu, rect);
+    let aero = menu_colors().and_then(|c| seven_glass(bar, hwnd, &menu, rect, c)).map(|(a, _)| a);
     let popup = Popup { hwnd, kind, menu, style, layout, rect, parent_entry: None, previous, tracking: false, finals, layered, coverage: Vec::new(), pending: false, aero, fade: None };
     with_app(|app| app.menus.push(popup));
     if layered {
@@ -773,6 +852,11 @@ fn show_root(bar: HWND, kind: Kind, menu: Menu, style: MenuStyle, layout: MenuLa
         if start {
             InvalidateRect(bar, null(), 0); // the Start button (or the "»") is drawn pressed now
         }
+    }
+    // Vista: the orb's rows above the bar stand over the Start menu's foot, as on Vista.
+    if start {
+        crate::orb_cap::raise();
+        crate::monitor_lines::raise();
     }
 }
 
@@ -837,17 +921,22 @@ fn test_menu(era: Era, path: &[usize], n: usize) -> Menu {
 /// The submenu that entry `index` of the menu at `level` opens: what it is, its entries and
 /// its style. Reading icons talks to the shell, so it happens outside the app state.
 fn submenu_of(level: usize, index: usize) -> Option<(Kind, Menu, MenuStyle)> {
+    // (one short-lived value while a submenu opens: its size does not matter)
+    #[allow(clippy::large_enum_variant)]
     enum Want {
         Ready(Kind, Menu, MenuStyle),
         Folder(Tree, Vec<usize>, Folder),
         Documents,
         Fixed(StartEntry),
     }
-    let (want, era, show_keys, xp) = with_app(|app| {
+    let (want, era, show_keys, xp, xp_cascade) = with_app(|app| {
         let parent = app.menus.get(level)?;
         if parent.menu.entries.get(index)?.kind != EntryKind::Submenu {
             return None;
         }
+        // XP's Start menu fold-outs (2026-12-09): All Programs, its folders and My Recent Documents
+        // in XP's own look, every level.
+        let xp_cascade = matches!(parent.kind, Kind::XpStart(..)) || parent.style == MenuStyle::XpCascade;
         let want = match &parent.kind {
             Kind::BarMenu(clock, newer, seven) if bar_menu::entry_in(app.era, *clock, *newer, *seven, index) == Some(BarEntry::Bevel95) => {
                 let own = bar_menu::Own { desktop: app.desktop, desktop_key: crate::bar::desktop_key(), find_key: app.windows_key == bevel_core::config::WindowsKey::Find };
@@ -894,8 +983,7 @@ fn submenu_of(level: usize, index: usize) -> Option<(Kind, Menu, MenuStyle)> {
                 e @ (StartEntry::Settings | StartEntry::Find) => Want::Fixed(e),
                 _ => return None,
             },
-            // XP's All Programs and My Recent Documents: the classic cascades (2000's look for now,
-            // PROVISIONAL).
+            // XP's All Programs and My Recent Documents (in XP's look since 2026-12-09).
             Kind::XpStart(..) => match bevel_core::xp_start::item_at(&parent.menu, index)? {
                 bevel_core::xp_start::Item::AllPrograms => Want::Folder(Tree::Programs, Vec::new(), app.start_programs.clone()),
                 bevel_core::xp_start::Item::Right(bevel_core::xp_start::Right::MyRecentDocuments) => Want::Documents,
@@ -904,6 +992,8 @@ fn submenu_of(level: usize, index: usize) -> Option<(Kind, Menu, MenuStyle)> {
             // 7's All Programs: the classic Programs cascade beside it (PROVISIONAL).
             Kind::SevenStart(..) => match bevel_core::seven_start::item_at(&parent.menu, index)? {
                 bevel_core::seven_start::Item::AllPrograms => Want::Folder(Tree::Programs, Vec::new(), app.start_programs.clone()),
+                // Vista's arrow button: its power menu, in Vista's popup look (`seven_look`).
+                bevel_core::seven_start::Item::PowerMenu => Want::Ready(Kind::VistaPower, bevel_core::seven_start::vista_power_menu(), MenuStyle::Popup),
                 _ => return None,
             },
             Kind::Test(path) => {
@@ -919,7 +1009,7 @@ fn submenu_of(level: usize, index: usize) -> Option<(Kind, Menu, MenuStyle)> {
             }
             _ => return None,
         };
-        Some((want, app.era, parent.menu.show_keys, app.bar_style == bevel_core::theme::BarStyle::Xp))
+        Some((want, app.era, parent.menu.show_keys, app.bar_style == bevel_core::theme::BarStyle::Xp, xp_cascade))
     })
     .flatten()?;
     let started = std::time::Instant::now();
@@ -933,7 +1023,13 @@ fn submenu_of(level: usize, index: usize) -> Option<(Kind, Menu, MenuStyle)> {
                 Tree::Favorites => icons::favorites_folder(),
             };
             let menu = folder.menu(Some(&folder_icon), |item| start_menu::file_icon(era, &item.target));
-            (Kind::Folder(tree, path), menu, MenuStyle::Cascade)
+            (Kind::Folder(tree, path), menu, if xp_cascade { MenuStyle::XpCascade } else { MenuStyle::Cascade })
+        }
+        // XP's My Recent Documents: the documents only, by name; "(Empty)" with none.
+        Want::Documents if xp_cascade => {
+            let documents = start_menu::recent_documents(era);
+            let menu = bevel_core::xp_cascade::documents_menu(&documents, |item| start_menu::file_icon(era, &item.target));
+            (Kind::XpDocuments(documents), menu, MenuStyle::XpCascade)
         }
         Want::Documents => {
             let documents = start_menu::recent_documents(era);
@@ -1183,15 +1279,27 @@ fn open_child(level: usize, index: usize, highlight_first: bool) {
     if let Some(hwnd) = moved {
         repaint(hwnd);
     }
-    let Some((parent_rect, entry_rect, in_columns, bar)) = with_app(|app| {
+    let Some((parent_rect, entry_rect, in_columns, bar, xp_from)) = with_app(|app| {
         let parent = app.menus.get(level)?;
         let e = parent.layout.shown_rect(index)?;
         // Beside the entry's own column only in a menu of the Start menu's family (Windows' own
         // popup menus keep their old placement: brief 92).
         let in_columns = parent.layout.columns.len() > 1 && parent.style != MenuStyle::Popup;
-        let r = popup_scale(app, parent.style).rect(e);
+        let s = popup_scale(app, parent.style);
+        let r = s.rect(e);
         let entry = Rect::new(parent.rect.x + r.x, parent.rect.y + r.y, r.w, r.h);
-        Some((parent.rect, entry, in_columns, BAR_HWND.load(Ordering::SeqCst) as HWND))
+        // XP's fold-outs (2026-12-09) open beside the entry's own box (`xp_start::cascade_box`,
+        // `xp_cascade::row_box`), All Programs upward from it.
+        let xp_box = match parent.style {
+            MenuStyle::XpStart => bevel_core::xp_start::cascade_box(&parent.menu, &parent.layout, index),
+            MenuStyle::XpCascade => bevel_core::xp_cascade::row_box(&parent.layout, index).map(|b| (b, false)),
+            _ => None,
+        };
+        let xp_from = xp_box.map(|(b, up)| {
+            let b = s.rect(b);
+            (Rect::new(parent.rect.x + b.x, parent.rect.y + b.y, b.w, b.h), up)
+        });
+        Some((parent.rect, entry, in_columns, BAR_HWND.load(Ordering::SeqCst) as HWND, xp_from))
     })
     .flatten() else {
         return;
@@ -1200,13 +1308,21 @@ fn open_child(level: usize, index: usize, highlight_first: bool) {
         menu.hover = first_entry(&menu, style, true);
     }
     let (long, offset) = long_of(&kind);
-    // Laid out and placed by `start::place_cascade`, the same code the golden pictures draw with.
+    // Laid out and placed by `start::place_cascade`, the same code the golden pictures draw with;
+    // XP's fold-outs by `xp_cascade::place`.
     let Some((layout, left, top, scale)) = with_app(|app| {
         let m = app.monitor;
         let screen = Rect::new(m.left, m.top, rect_w(&m), rect_h(&m));
+        let scale = popup_scale(app, style);
+        if let (MenuStyle::XpCascade, Some((from, up))) = (style, xp_from) {
+            let layout = paint::layout_menu(app.theme, &app.fonts(), &menu, style, scale.old_fit(screen.h));
+            let (w, h) = bevel_core::xp_cascade::menu_size(&layout);
+            let (x, y) = bevel_core::xp_cascade::place(scale.len(w), scale.len(h), from, up, screen, scale.len(1));
+            return (layout, x, y, scale);
+        }
         let (layout, x, y) =
-            start::place_cascade(app.theme, &app.fonts(), app.era, &menu, style, long, offset, popup_scale(app, style), screen, parent_rect, entry_rect, in_columns);
-        (layout, x, y, popup_scale(app, style))
+            start::place_cascade(app.theme, &app.fonts(), app.era, &menu, style, long, offset, scale, screen, parent_rect, entry_rect, in_columns);
+        (layout, x, y, scale)
     }) else {
         return;
     };
@@ -1215,7 +1331,10 @@ fn open_child(level: usize, index: usize, highlight_first: bool) {
     }
     let (w, h) = (scale.len(layout.width), scale.len(layout.height));
     let rect = Rect::new(left, top, w, h);
-    let Some(hwnd) = create(bar, rect, true, false) else {
+    // XP's fold-outs: layered, so that Windows' drop shadow (inside the window) lets what is behind
+    // show through (2026-12-09).
+    let layered = style == MenuStyle::XpCascade;
+    let Some(hwnd) = create(bar, rect, true, layered) else {
         return;
     };
     let popup = Popup {
@@ -1229,13 +1348,27 @@ fn open_child(level: usize, index: usize, highlight_first: bool) {
         previous: null_mut(),
         tracking: false,
         finals: Vec::new(),
-        layered: false,
+        layered,
         coverage: Vec::new(),
         pending: false,
         fade: None,
         aero: None,
     };
-    with_app(|app| app.menus.push(popup));
+    // The menu below knows which of its entries is open (XP's Start menu fills All Programs then).
+    let parent = with_app(|app| {
+        app.menus.push(popup);
+        let parent = app.menus.get_mut(level)?;
+        parent.menu.open_child = Some(index);
+        Some(parent.hwnd)
+    })
+    .flatten();
+    if let Some(parent) = parent {
+        repaint(parent);
+    }
+    if layered {
+        // A layered window shows nothing until it is given its picture.
+        present(hwnd);
+    }
     // Opened by a key on its first entry: a scrolling menu shows it.
     if highlight_first {
         reveal_hover(level + 1);
@@ -1355,16 +1488,43 @@ fn create(owner: HWND, rect: Rect, submenu: bool, layered: bool) -> Option<HWND>
 
 /// Under Aero, 7's Start menu's glass: the screen behind its window's glass part (blurred and
 /// tinted; the window left out of the screen's reads while it shows: `glass::leave_out`), and its
-/// monitor; the plain colour when the screen cannot be read.
+/// monitor; the plain colour when the screen cannot be read. Never waited for: read on the glass's
+/// thread (`glass::glass_over`), the menu's window `hwnd` hears when it is (`WM_MENU_GLASS`) and the
+/// plain colour stands in until then; the second element says whether it is the glass read.
 /// shortcut: read once as the menu opens (Windows' follows what changes behind it), read again on
 /// a change behind it if that shows.
-fn seven_glass(bar: HWND, menu: &Menu, rect: Rect) -> Option<(Framebuffer, Rect)> {
+fn seven_glass(bar: HWND, hwnd: HWND, menu: &Menu, rect: Rect, colors: MenuColors) -> Option<((Framebuffer, Rect), bool)> {
     let body = bevel_core::seven_start::glass_rect(menu)?;
-    let r =Rect::new(rect.x + body.x, rect.y + body.y, body.w, body.h);
-    let (monitor, color, clear) = with_app(|app| (app.monitor, app.seven_color, app.seven_transparency))?;
-    let glass = crate::glass::bare_glass_at(bar, r, &monitor, color, clear).or_else(|| crate::glass::bare_glass_at(bar, r, &monitor, color, false))?;
+    let r = Rect::new(rect.x + body.x, rect.y + body.y, body.w, body.h);
+    let (monitor, color, clear) = colors;
+    let (glass, ready) = crate::glass::glass_over(bar, hwnd, WM_MENU_GLASS, r, &monitor, color, clear)
+        .or_else(|| crate::glass::glass_over(bar, hwnd, WM_MENU_GLASS, r, &monitor, color, false))?;
     let m = Rect::new(monitor.left, monitor.top, monitor.right - monitor.left, monitor.bottom - monitor.top);
-    Some((glass, m))
+    Some(((glass, m), ready))
+}
+
+/// The bar's monitor and Aero's colour and transparency, as the menu's glass is read with them.
+type MenuColors = (windows_sys::Win32::Foundation::RECT, bevel_core::seven::glass::Colorization, bool);
+
+fn menu_colors() -> Option<MenuColors> {
+    with_app(|app| (app.monitor, app.seven_color, app.seven_transparency))
+}
+
+/// The glass's thread read 7's Start menu's glass (`WM_MENU_GLASS`): laid under the menu, which
+/// is presented again.
+fn seven_glass_read(hwnd: HWND) {
+    let Some(colors) = menu_colors() else { return };
+    let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
+    let Some((menu, rect)) = with_app(|app| app.menus.iter().find(|p| p.hwnd == hwnd && p.aero.is_some()).map(|p| (p.menu.clone(), p.rect))).flatten() else {
+        return;
+    };
+    let Some((aero, true)) = seven_glass(bar, hwnd, &menu, rect, colors) else { return };
+    with_app(|app| {
+        if let Some(p) = app.menus.iter_mut().find(|p| p.hwnd == hwnd) {
+            p.aero = Some(aero);
+        }
+    });
+    repaint(hwnd);
 }
 
 /// Takes a menu's window off the windows the glass reads leave out, before it goes (`create`).
@@ -1436,11 +1596,23 @@ fn destroy(menus: Vec<Popup>) {
 
 /// Closes the menus at `level` and deeper (keeps the ones below).
 fn close_from(level: usize) {
-    let closing = with_app(|app| app.menus.split_off(level.min(app.menus.len()))).unwrap_or_default();
+    let (closing, parent) = with_app(|app| {
+        let closing = app.menus.split_off(level.min(app.menus.len()));
+        // The menu below has no entry open now (XP's Start menu: All Programs unfilled).
+        let parent = level.checked_sub(1).and_then(|l| app.menus.get_mut(l)).filter(|p| !closing.is_empty() && p.menu.open_child.is_some()).map(|p| {
+            p.menu.open_child = None;
+            p.hwnd
+        });
+        (closing, parent)
+    })
+    .unwrap_or_default();
     for popup in closing.iter().rev() {
         let_in(popup);
         // SAFETY: our own windows.
         unsafe { DestroyWindow(popup.hwnd) };
+    }
+    if let Some(parent) = parent {
+        repaint(parent);
     }
 }
 
@@ -1544,6 +1716,21 @@ fn choose(level: usize, index: usize) {
             Some(command) => Action::WindowCommand(id, command),
             None => return,
         },
+        // Windows 3.1's system menu on a minimized window's icon: the window menu's seven, then
+        // Switch To... (the Task List).
+        Kind::Win31System(_, target) if !crate::win31::still(target) => {
+            close(false);
+            return;
+        }
+        Kind::Win31System(id, _) => match window_menu::command_at(index) {
+            Some(command) => Action::WindowCommand(id, command),
+            None if index == WIN31_SWITCH_TO => {
+                close(false);
+                crate::task_list::open(None);
+                return;
+            }
+            None => return,
+        },
         Kind::GroupMenu(windows) => match window_menu::group_command_at(index) {
             Some(command) => Action::GroupCommand(windows, command),
             None => return,
@@ -1631,7 +1818,7 @@ fn choose(level: usize, index: usize) {
                 seven_search_choose(level, i);
                 return;
             }
-            Some(bevel_core::seven_start::Item::Search) => return,
+            Some(bevel_core::seven_start::Item::Search) if seven_root(level) => return,
             Some(item) => match crate::bar::seven_start_place(item) {
                 Some(place) => Action::Open(place),
                 None => {
@@ -1642,6 +1829,16 @@ fn choose(level: usize, index: usize) {
             },
             None => return,
         },
+        // Vista's power menu: Lock, Switch User and Sleep at once; Restart, Shut Down and Log Off
+        // through their question (`dialogs::vista_power`).
+        Kind::VistaPower => {
+            let Some(choice) = bevel_core::seven_start::vista_power_at(index) else {
+                return;
+            };
+            close(false);
+            crate::dialogs::vista_power(choice);
+            return;
+        }
         Kind::Folder(tree, path) => {
             let target = with_app(|app| match app.start_tree(tree).folder_at(&path)?.entry(index)? {
                 Entry::Item(item) => Some((item.name.clone(), item.target.clone())),
@@ -1664,6 +1861,10 @@ fn choose(level: usize, index: usize) {
                 None => return,
             },
             Some(DocumentsEntry::Document(i)) => Action::Open(documents[i].target.clone()),
+            None => return,
+        },
+        Kind::XpDocuments(documents) => match documents.get(index) {
+            Some(document) => Action::Open(document.target.clone()),
             None => return,
         },
         Kind::Fixed(entry) => match start::fixed_target(entry, era, index) {
@@ -1712,7 +1913,7 @@ fn choose(level: usize, index: usize) {
             Some(command) => Action::Desktop(command, 0),
             None => return,
         },
-        Kind::DesktopItem(kinds, ticket) => match bevel_core::desktop::desktop_item_at(&kinds, index) {
+        Kind::DesktopItem(kinds, ticket, offer) => match bevel_core::desktop::desktop_item_at_offering(&kinds, offer, index) {
             Some(command) => Action::Desktop(command, ticket),
             None => return,
         },
@@ -1770,7 +1971,9 @@ fn choose(level: usize, index: usize) {
         Action::Theme(index) => {
             close(true);
             // SAFETY: posting to our own bar window.
-            unsafe { PostMessageW(bar, WM_BAR_THEME.id(), index, 0) };
+            // (the look by its code, `theme::look_code`: the menu's places change when Vista is offered)
+            let code = bar_menu::theme_at(index).map_or(0, |(era, style)| bevel_core::theme::look_code(era, style));
+            unsafe { PostMessageW(bar, WM_BAR_THEME.id(), code, 0) };
         }
         Action::Colors(index) => {
             close(true);
@@ -1810,20 +2013,7 @@ fn choose(level: usize, index: usize) {
         // The menus go at the click, as in Windows; the program or document starts while our
         // vanished menu still has the focus (so it may come to the front), then the menus close
         // without taking the focus back.
-        Action::Open(target) => {
-            let menus = vanish();
-            let started = std::time::Instant::now();
-            // A shortcut to a folder opens Bevel95's folder window (GitHub issue 18; read off
-            // this thread); anything else starts here as always.
-            if !crate::desktop::start_shortcut(&target) {
-                window_list::launch(&target);
-            }
-            let took = started.elapsed().as_millis();
-            if took > 250 {
-                log(&format!("starting a menu entry took {took} ms (its menu was already gone)"));
-            }
-            destroy(menus);
-        }
+        Action::Open(target) => open_entry(target, false),
         Action::Target(target) => {
             let menus = vanish();
             start_menu::open_target(target);
@@ -1884,20 +2074,18 @@ fn entry_at(hwnd: HWND, x: i32, y: i32) -> Option<usize> {
     .flatten()
 }
 
-/// Whether a point of the menu at `hwnd` (its window's pixels) is on its user picture: XP's
-/// (`Some(false)`) or 7's (`Some(true)`) Start menu.
-fn on_account_picture(hwnd: HWND, x: i32, y: i32) -> Option<bool> {
+/// Whether a point of the menu at `hwnd` (its window's pixels) is on 7's Start menu's user picture
+/// (not Vista's: its tile keeps no click).
+fn on_account_picture(hwnd: HWND, x: i32, y: i32) -> bool {
     with_app(|app| {
         let popup = app.menus.iter().find(|p| p.hwnd == hwnd)?;
         let (s, l) = (popup_scale(app, popup.style), &popup.layout);
         let (x, y) = (s.old_in(x, l.width), s.old_in(y, l.height));
-        match popup.kind {
-            Kind::SevenStart(..) => bevel_core::seven_start::on_picture(&popup.menu, x, y).then_some(true),
-            Kind::XpStart(..) => bevel_core::xp_start::on_picture(x, y).then_some(false),
-            _ => None,
-        }
+        let seven = matches!(popup.kind, Kind::SevenStart(..)) && !popup.menu.seven.is_some_and(|s| s.vista);
+        Some(seven && bevel_core::seven_start::on_picture(&popup.menu, x, y))
     })
     .flatten()
+    .unwrap_or(false)
 }
 
 /// Highlights `entry` (or nothing) in the menu at `level`. Returns true if that changed it.
@@ -1956,15 +2144,28 @@ fn mouse_move(hwnd: HWND, x: i32, y: i32) {
     }
     if set_hover(level, entry_at(hwnd, x, y)) {
         seven_search_pointer(level);
-        // Hovering decides after a moment whether a submenu opens or closes (7's All Programs
-        // after its own longer moment).
-        let all = with_app(|app| {
-            let popup = &app.menus[level];
-            matches!(popup.kind, Kind::SevenStart(..))
-                && popup.menu.hover.and_then(|i| bevel_core::seven_start::item_at(&popup.menu, i)) == Some(bevel_core::seven_start::Item::AllPrograms)
+        // Hovering decides after a moment whether a submenu opens or closes (XP's Start menu and
+        // its fold-outs: XP's menu delay, `XP_HOVER_MS`; Aero's All Programs after its own longer
+        // moment).
+        let (xp, all) = with_app(|app| {
+            let Some(popup) = app.menus.get(level) else {
+                return (false, false);
+            };
+            let xp = matches!(popup.style, MenuStyle::XpStart | MenuStyle::XpCascade);
+            // (under Aero only: Basic and Vista keep the usual delay)
+            let all = matches!(popup.kind, Kind::SevenStart(..))
+                && popup.menu.seven.is_some_and(|s| s.aero && !s.vista)
+                && popup.menu.hover.and_then(|i| bevel_core::seven_start::item_at(&popup.menu, i)) == Some(bevel_core::seven_start::Item::AllPrograms);
+            (xp, all)
         })
-        .unwrap_or(false);
-        let ms = if all { bevel_core::seven_start::ALL_PROGRAMS_HOVER_MS } else { HOVER_MS };
+        .unwrap_or((false, false));
+        let ms = if all {
+            bevel_core::seven_start::ALL_PROGRAMS_HOVER_MS
+        } else if xp {
+            XP_HOVER_MS
+        } else {
+            HOVER_MS
+        };
         // SAFETY: a timer on our own window.
         unsafe { SetTimer(hwnd, HOVER_TIMER, ms, None) };
     }
@@ -2102,11 +2303,41 @@ fn show_keys() {
     }
 }
 
+/// Vista's Start menu is open with nothing opened from it.
+fn vista_root_deepest() -> bool {
+    with_app(|app| app.menus.len() == 1 && matches!(app.menus[0].kind, Kind::SevenStart(..)) && app.menus[0].menu.seven.is_some_and(|s| s.vista)).unwrap_or(false)
+}
+
+/// Vista's Start menu (2026-12-09): Right from the left column goes to the right column's first
+/// entry (the user's name), Left from the right column back to the left column's first entry (a
+/// program, else All Programs). `None`: the key does what it does in every menu.
+fn vista_column_key(vk: u16, hover: Option<usize>) -> Option<usize> {
+    use bevel_core::seven_start::Item;
+    if !vista_root_deepest() {
+        return None;
+    }
+    with_app(|app| {
+        let menu = &app.menus[0].menu;
+        let item = hover.and_then(|i| bevel_core::seven_start::item_at(menu, i));
+        let index_of = |want: Item| (0..menu.entries.len()).find(|&i| bevel_core::seven_start::item_at(menu, i) == Some(want));
+        let left = matches!(item, None | Some(Item::Program(_) | Item::Row(_) | Item::Search | Item::Back));
+        match vk {
+            VK_RIGHT if left && menu.seven_list.is_none() => index_of(Item::User),
+            VK_LEFT if !left && !matches!(item, Some(Item::AllPrograms)) => index_of(Item::Program(0)).or_else(|| index_of(Item::AllPrograms)),
+            _ => None,
+        }
+    })
+    .flatten()
+}
+
 // ---- Windows 7's Start menu search (`bevel_core::seven::search`, measured 2026-12-10) ----
+
+/// The longest text the 7 Start menu's box takes (PROVISIONAL: MAX_PATH's characters).
+const SEARCH_MOST_CHARS: usize = 259;
 
 /// Whether `level` is the open 7 Start menu (the root).
 fn seven_root(level: usize) -> bool {
-    level == 0 && with_app(|app| app.menus.first().is_some_and(|p| matches!(p.kind, Kind::SevenStart(..)))).unwrap_or(false)
+    level == 0 && with_app(|app| app.menus.first().is_some_and(|p| matches!(p.kind, Kind::SevenStart(..)) && !p.menu.seven.is_some_and(|s| s.vista))).unwrap_or(false)
 }
 
 /// The text the 7 Start menu at `level` searches for (`None`: it is not searching).
@@ -2121,8 +2352,11 @@ fn seven_search_char(ch: char) -> bool {
         return false;
     };
     let mut text = seven_search_text(level).unwrap_or_default();
-    text.push(ch);
-    seven_search_set(level, text);
+    // A search's text no longer than a path (the box shows its end).
+    if text.chars().count() < SEARCH_MOST_CHARS {
+        text.push(ch);
+        seven_search_set(level, text);
+    }
     true
 }
 
@@ -2164,7 +2398,8 @@ fn seven_search_set(level: usize, text: String) {
     .flatten() else {
         return;
     };
-    let programs = bevel_core::find::listed(bevel_core::find::programs(&tree), false);
+    // Bevel95's own Quick Search commands are found too, as in Quick Search.
+    let programs = bevel_core::find::with_commands(bevel_core::find::listed(bevel_core::find::programs(&tree), false));
     let mut wanted = Vec::new();
     let mut picture = |file: &str| {
         wanted.push((file.to_string(), side));
@@ -2182,22 +2417,21 @@ fn seven_search_set(level: usize, text: String) {
         search.put(&[K::Programs, K::ControlPanel], vec![found, panel]);
         bevel_core::seven_start::set_search(menu, Some(search));
     });
-    crate::start_search::files(hwnd, &text);
+    crate::start_search::files(hwnd, &text, era);
 }
 
 /// Windows Search's files came for search `asked`: their groups join the results, if the menu at
 /// `hwnd` still searches for the same text.
 fn seven_search_files(hwnd: HWND, asked: u64) {
-    let Some((text, found)) = crate::start_search::take(asked) else {
+    let Some((text, groups)) = crate::start_search::take(asked) else {
         return;
     };
-    let Some((level, era)) = with_app(|app| Some((app.menus.iter().position(|p| p.hwnd == hwnd)?, app.era))).flatten() else {
+    let Some(level) = with_app(|app| app.menus.iter().position(|p| p.hwnd == hwnd)).flatten() else {
         return;
     };
     if seven_search_text(level).as_deref() != Some(text.as_str()) {
         return;
     }
-    let groups = crate::start_search::file_groups(&found, &mut |path| start_menu::file_icon(era, path));
     seven_change(level, |menu| {
         use bevel_core::seven::search::Kind as K;
         let Some(mut search) = menu.seven_search.as_deref().cloned() else {
@@ -2283,8 +2517,10 @@ fn seven_search_clear(hwnd: HWND, x: i32, y: i32) -> bool {
 }
 
 /// The search's spot `i` chosen: a result opens (a program counted among those started most
-/// often), a header opens Explorer's search window for its group, "See more results" Explorer's
-/// search window over the indexed locations; the menu goes.
+/// often, one of Bevel95's commands carried out as Quick Search does), a header opens Explorer's
+/// search window for its group, "See more results" Explorer's search window over the indexed
+/// locations; the menu goes. Everything opens as a menu entry does (`open_entry`: Ctrl+Shift asks
+/// for an administrator), a file off the bar's thread.
 fn seven_search_choose(level: usize, i: usize) {
     use bevel_core::seven::search::{Kind as K, Spot};
     let Some((spot, search)) = with_app(|app| {
@@ -2303,6 +2539,11 @@ fn seven_search_choose(level: usize, i: usize) {
             let (kind, hit) = (search.groups[g].kind, &search.groups[g].hits[j]);
             match kind {
                 K::Programs => {
+                    if let Some(command) = bevel_core::find::with_commands(Vec::new()).into_iter().find(|p| p.target == hit.target).and_then(|p| p.command) {
+                        close(false);
+                        crate::find_window::run_command(command);
+                        return;
+                    }
                     crate::often::count(&hit.name, &hit.target);
                     hit.target.clone()
                 }
@@ -2316,11 +2557,7 @@ fn seven_search_choose(level: usize, i: usize) {
             }
         }
     };
-    let menus = vanish();
-    if !crate::desktop::start_shortcut(&target) {
-        window_list::launch(&target);
-    }
-    destroy(menus);
+    open_entry(target, true);
 }
 
 /// Keys always act on the deepest open menu: Up/Down move (wrapping), Right/Enter open a
@@ -2343,7 +2580,9 @@ fn key(vk: u16) {
     let beside = |toward: i32| {
         with_app(|app| {
             let popup = &app.menus[level];
-            let era_95 = app.era == Era::Win95 && popup.style != MenuStyle::Popup && popup.layout.columns.len() > 1;
+            // (XP's fold-outs in columns the same way, PROVISIONAL: not captured)
+            let sideways = (app.era == Era::Win95 && popup.style != MenuStyle::Popup) || popup.style == MenuStyle::XpCascade;
+            let era_95 = sideways && popup.layout.columns.len() > 1;
             era_95.then(|| hover.and_then(|i| popup.layout.beside(&popup.menu, popup.style, i, toward))).flatten()
         })
         .flatten()
@@ -2367,6 +2606,10 @@ fn key(vk: u16) {
             return seven_reveal(level);
         }
         _ => {}
+    }
+    if let Some(next) = vista_column_key(vk, hover) {
+        set_hover(level, Some(next));
+        return;
     }
     match vk {
         VK_ESCAPE if level == 0 => close(true),
@@ -2434,8 +2677,27 @@ fn access_key(ch: char) {
     }) else {
         return;
     };
+    // XP's Start menu (the PC, 2026-12-09): a letter of an entry that opens a fold-out only chooses
+    // it (P: All Programs filled, not open); in a fold-out it opens it with its first row chosen (G:
+    // Games open, FreeCell chosen).
+    let (xp_root, xp_fold) = with_app(|app| {
+        let popup = &app.menus[level];
+        let submenu = |i: usize| popup.menu.entries.get(i).is_some_and(|e| e.kind == EntryKind::Submenu);
+        let only = matches.first().copied().filter(|&i| matches.len() == 1 && submenu(i));
+        (only.is_some() && popup.style == MenuStyle::XpStart, only.is_some() && popup.style == MenuStyle::XpCascade)
+    })
+    .unwrap_or_default();
     match matches.as_slice() {
         [] => {}
+        [only] if xp_root => {
+            show_keys();
+            set_hover(level, Some(*only));
+        }
+        [only] if xp_fold => {
+            show_keys();
+            set_hover(level, Some(*only));
+            open_child(level, *only, true);
+        }
         [only] => {
             show_keys();
             set_hover(level, Some(*only));
@@ -2650,7 +2912,8 @@ fn shown_picture(app: &mut crate::bar::App, hwnd: HWND) -> Option<(Rect, Framebu
 /// The cross-fade of 7's Start menu at `level` starts from what it shows now (before a switch).
 fn start_fade(level: usize) {
     let hwnd = with_app(|app| {
-        let hwnd = app.menus.get(level).filter(|p| p.layered)?.hwnd;
+        // (not Vista's: its switch shows at once, as before)
+        let hwnd = app.menus.get(level).filter(|p| p.layered && !p.menu.seven.is_some_and(|s| s.vista))?.hwnd;
         let (_, old, cov) = shown_picture(app, hwnd)?;
         app.menus[level].fade = Some((old, cov, std::time::Instant::now()));
         Some(hwnd)
@@ -2686,6 +2949,41 @@ fn new_picture(app: &mut crate::bar::App, hwnd: HWND) -> Option<(Rect, Framebuff
     Some((popup.rect, exact, Vec::new()))
 }
 
+/// Opens a menu entry's `target` (`Action::Open`, the 7 Start menu's search results): the menus go
+/// at the click, as in Windows; the program or document starts while our vanished menu still has
+/// the focus (so it may come to the front), then the menus close without taking the focus back.
+/// `off_bar`: a file found by the search, started on a thread of its own (a network path must not
+/// hold the bar).
+fn open_entry(target: String, off_bar: bool) {
+    // Ctrl+Shift held at the click or Enter: a program as administrator (GitHub issue 51),
+    // decided off this thread; anything that cannot be started so starts as usual.
+    let asked = bevel_winkit::elevate::asked_by_keys();
+    let menus = vanish();
+    let started = std::time::Instant::now();
+    if asked != bevel_core::elevate::Verb::Default {
+        crate::desktop::start_asked(target, asked);
+    // A shortcut to a folder opens Bevel95's folder window (GitHub issue 18; read off
+    // this thread); anything else starts here as always.
+    } else if !crate::desktop::start_shortcut(&target) {
+        if off_bar {
+            let started = bevel_winkit::worker::spawn("start menu result", move || {
+                bevel_winkit::com::init();
+                window_list::launch(&target);
+            });
+            if started.is_err() {
+                log("start menu search: the thread to open a result could not be started");
+            }
+        } else {
+            window_list::launch(&target);
+        }
+    }
+    let took = started.elapsed().as_millis();
+    if took > 250 {
+        log(&format!("starting a menu entry took {took} ms (its menu was already gone)"));
+    }
+    destroy(menus);
+}
+
 pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_ERASEBKGND => return 1,
@@ -2697,14 +2995,14 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             present(hwnd);
             return 0;
         }
-        // The user picture: the pointing hand (Windows 7; the owner, 2026-12-10).
+        // 7's user picture: the pointing hand (Windows 7 on the VM).
         windows_sys::Win32::UI::WindowsAndMessaging::WM_SETCURSOR if (lparam as u32 & 0xffff) == windows_sys::Win32::UI::WindowsAndMessaging::HTCLIENT => {
             let mut at = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
             // SAFETY: our own window; a valid point to fill.
             let on = unsafe {
                 windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut at) != 0
                     && windows_sys::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut at) != 0
-            } && on_account_picture(hwnd, at.x, at.y).is_some();
+            } && on_account_picture(hwnd, at.x, at.y);
             if on && bevel_winkit::pointer::show(bevel_core::kit::Pointer::Hand) {
                 return 1;
             }
@@ -2764,16 +3062,11 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             if seven_release(hwnd) || seven_scroll_bar(hwnd).is_some_and(|(_, s)| s.bar.contains(x, y)) {
                 return 0;
             }
-            // The user picture (no look under the pointer, no tip: Windows 7 on the VM) opens User
-            // Accounts, the menu gone as for any entry; XP's opened the page for the picture,
-            // Windows 11's Your info.
-            if let Some(seven) = on_account_picture(hwnd, x, y) {
+            // 7's user picture (no look under the pointer, no tip: Windows 7 on the VM) opens User
+            // Accounts, the menu gone as for any entry.
+            if on_account_picture(hwnd, x, y) {
                 let menus = vanish();
-                if seven {
-                    window_list::launch_with(&bevel_winkit::shell::system_program("control.exe"), "/name Microsoft.UserAccounts");
-                } else {
-                    window_list::launch("ms-settings:yourinfo");
-                }
+                window_list::launch_with(&bevel_winkit::shell::system_program("control.exe"), "/name Microsoft.UserAccounts");
                 destroy(menus);
                 return 0;
             }
@@ -2789,15 +3082,23 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             seven_search_files(hwnd, wparam as u64);
             return 0;
         }
+        WM_MENU_GLASS => {
+            seven_glass_read(hwnd);
+            return 0;
+        }
         WM_KEYDOWN => {
             key(wparam as u16);
             return 0;
         }
         WM_CHAR => {
-            if let Some(ch) = char::from_u32(wparam as u32).filter(|c| !c.is_control())
-                && !seven_search_char(ch)
-            {
-                access_key(ch);
+            if let Some(ch) = char::from_u32(wparam as u32).filter(|c| !c.is_control()) {
+                // Vista's Start menu: typing goes to its search box (Quick Search); 7's searches
+                // in the menu itself.
+                if vista_root_deepest() {
+                    crate::bar::open_find_typed(ch);
+                } else if !seven_search_char(ch) {
+                    access_key(ch);
+                }
             }
             return 0;
         }

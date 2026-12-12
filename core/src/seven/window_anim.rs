@@ -1,11 +1,11 @@
-//! Windows 7's windows opening and closing (DWM's animation; measured 2026-12-10 on the VM clone's
+//! Windows 7's windows opening and closing (DWM's animation; measured 2026-12-10 on a clone of the contributor's VM:
 //! Taskbar and Start Menu Properties, full-screen films at about 25 to 30 frames a second): opening,
 //! the window grows from 0.9 of its size to its own and fades in, both linearly, over about 160 ms
 //! (films: 145 at 96 DPI, 170 at 200%), about its middle column and a point a fifth of the way down
 //! (films: 23% and 17%); closing, it shrinks to about 0.93,
 //! slowly at first (by the square of the time), towards a point 77% of the way down, and fades out
 //! late (1 - t^6), over about 190 ms. PROVISIONAL: two films of the opening, one of the closing (at
-//! 200%), at the VM's pace.
+//! 200%), at the contributor's VM's pace.
 
 use crate::fb::Framebuffer;
 

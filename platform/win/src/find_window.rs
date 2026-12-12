@@ -234,9 +234,17 @@ pub fn open() {
     if let Some(width) = state_file::load(&state_path()).text().and_then(|text| find::read_state(&text)) {
         form.name_w = width;
     }
+    // Under the Windows 3.1 style: 3.1's dress (decisions.md, "Windows 3.1 look"), in the middle of
+    // the screen as the Task List opens (there is no Start button to open above).
+    let win31 = with_app(|app| app.bar_style.is_bar_less()).unwrap_or(false);
+    form.set_win31(win31);
     fetch_icons(&mut form);
+    let monitor = with_app(|app| app.monitor);
     // Where Run opens: in the lower left, above the Start button.
-    let opened = kit::open(FindHost { form, held: 0 }, |_, h| (monitor_left + scale.len(12), bar_top - h - scale.len(12)));
+    let opened = kit::open(FindHost { form, held: 0 }, |w, h| match (win31, monitor) {
+        (true, Some(m)) => (m.left + (m.right - m.left - w) / 2, m.top + (m.bottom - m.top - h) / 2),
+        _ => (monitor_left + scale.len(12), bar_top - h - scale.len(12)),
+    });
     if let Some(hwnd) = opened {
         // Not above every window, as the bar's other windows are: another program brought
         // forward covers it, and the Windows key brings it back.
@@ -248,6 +256,17 @@ pub fn open() {
     }
     crate::apps::refresh();
     refresh();
+}
+
+/// Types `ch` into the open window's box, as a key press there would (Vista's Start menu hands its
+/// typed character over).
+pub fn type_char(ch: char) {
+    if let Some(hwnd) = kit::hwnd::<FindHost>() {
+        // SAFETY: a posted message to our own window.
+        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(hwnd, windows_sys::Win32::UI::WindowsAndMessaging::WM_CHAR, ch as usize, 0) } == 0 {
+            log("Quick Search: the typed character could not be handed over");
+        }
+    }
 }
 
 /// Closes the window.
@@ -285,7 +304,7 @@ pub fn look_changed() {
 
 /// Carries out a command found (`bevel_core::quick`): posted to the bar as the menu entry that
 /// does the same would post it, so it happens once this window is gone.
-fn run_command(action: Action) {
+pub(crate) fn run_command(action: Action) {
     let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
     log(&format!("Quick Search: {action:?}"));
     let (msg, wparam, lparam) = match action {
@@ -300,7 +319,7 @@ fn run_command(action: Action) {
             return;
         }
         Action::Bar(command) => (WM_BAR_COMMAND.id(), command.code(), 0),
-        Action::Look(era, style) => (WM_BAR_THEME.id(), bevel_core::theme::LOOKS.iter().position(|&l| l == (era, style)).unwrap_or(0), 0),
+        Action::Look(era, style) => (WM_BAR_THEME.id(), bevel_core::theme::look_code(era, style), 0),
         Action::Size(scale) => {
             let (wparam, lparam) = crate::bar::size_message(scale);
             (WM_BAR_SIZE.id(), wparam, lparam)
@@ -360,7 +379,14 @@ fn activate(part: Part) {
                 unsafe { SetWindowRgn(hwnd, CreateRectRgn(0, 0, 0, 0), 1) };
             }
             let started = Instant::now();
-            window_list::launch(&target);
+            // Ctrl+Shift held at Enter or the double-click: a program as administrator (GitHub issue
+            // 51), decided off this thread; anything else starts as usual.
+            let asked = bevel_winkit::elevate::asked_by_keys();
+            if asked != bevel_core::elevate::Verb::Default {
+                crate::desktop::start_asked(target, asked);
+            } else {
+                window_list::launch(&target);
+            }
             let took = started.elapsed().as_millis();
             if took > 250 {
                 log(&format!("starting a program from Quick Search took {took} ms (its window was already gone)"));

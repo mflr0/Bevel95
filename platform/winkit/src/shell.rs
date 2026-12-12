@@ -129,6 +129,89 @@ pub fn system_program(name: &str) -> String {
     dir.join(name).to_string_lossy().into_owned()
 }
 
+/// Starts what was typed in a Run box (the bar's Run, Program Manager's File > Run...): a program
+/// (with arguments), a document, a folder or an address, as Windows' Run box does; `minimized`:
+/// shown minimized (3.1's Run Minimized). Returns false if Windows could not start it.
+pub fn run_typed(text: &str, minimized: bool) -> bool {
+    use std::ptr::null;
+    let text = text.trim();
+    let Some((program, args, home)) = typed_parts(text) else { return false };
+    let (verb, file, params, folder) = (wide("open"), wide(&program), wide(&args), wide(&home.to_string_lossy()));
+    let params_ptr = if args.is_empty() { null() } else { params.as_ptr() };
+    let show = if minimized {
+        windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWMINNOACTIVE
+    } else {
+        windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL
+    };
+    // SAFETY: valid null-terminated strings.
+    let result = unsafe { windows_sys::Win32::UI::Shell::ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), params_ptr, folder.as_ptr(), show) };
+    if result as usize <= 32 {
+        log(&format!("Run: could not start {} (ShellExecute error {})", crate::log::typed_kind(text), result as usize));
+        return false;
+    }
+    log(&format!("Run: started {}", crate::log::typed_kind(text)));
+    true
+}
+
+/// What was typed into a Run box started with Windows' "runas" verb (Ctrl+Shift+Enter, as today's
+/// Windows' Run box does; GitHub issue 51): the same program, arguments and folder as `run_typed`,
+/// and Windows' own elevation prompt. Whatever was typed is tried, as Windows' Run tries it (a name
+/// Windows cannot start that way fails as it would). `None`: nothing was typed. Waits for the
+/// person's answer to the prompt: call it off the Run box's thread.
+pub fn run_typed_as_admin(text: &str, owner: windows_sys::Win32::Foundation::HWND) -> Option<bevel_core::elevate::Ended> {
+    let (program, args, home) = typed_parts(text.trim())?;
+    crate::com::init();
+    Some(crate::elevate::start_with(&program, (!args.is_empty()).then_some(args.as_str()), Some(&home), bevel_core::elevate::Verb::Admin, owner))
+}
+
+/// What a typed Run command starts: the program (whole when found in the person's own folder), its
+/// arguments (with a portable copy's flag for one of its own programs) and the folder it starts in
+/// (the person's own). `None` for an empty text.
+fn typed_parts(text: &str) -> Option<(String, String, PathBuf)> {
+    if text.is_empty() {
+        return None;
+    }
+    // A relative name means one in the person's own folder, as in Windows' Run (which starts
+    // programs there), then the PATH and the registered programs (ShellExecute); never one in
+    // Bevel95's own folder (the second safety review of 2026-11-18, C2).
+    let home = profile_folder().unwrap_or_else(std::env::temp_dir);
+    let exists = |p: &str| {
+        let w = wide(&in_folder(&home, p).to_string_lossy());
+        // SAFETY: a null-terminated path.
+        unsafe { windows_sys::Win32::Storage::FileSystem::GetFileAttributesW(w.as_ptr()) != u32::MAX }
+    };
+    // "program" args, quoted; else the longest existing prefix before a space; else the first word.
+    let (program, args) = if let Some(rest) = text.strip_prefix('"') {
+        match rest.split_once('"') {
+            Some((p, a)) => (p.to_string(), a.trim().to_string()),
+            None => (rest.to_string(), String::new()),
+        }
+    } else if exists(text) || !text.contains(' ') {
+        (text.to_string(), String::new())
+    } else {
+        let split = text.match_indices(' ').map(|(i, _)| i).rev().find(|&i| exists(&text[..i]));
+        let i = split.unwrap_or_else(|| text.find(' ').unwrap_or(text.len()));
+        (text[..i].to_string(), text[i..].trim().to_string())
+    };
+    // Found in the person's folder: handed over whole. Otherwise as typed (the PATH, App Paths).
+    let program = if exists(&program) { in_folder(&home, &program).to_string_lossy().into_owned() } else { program };
+    // One of a portable copy's own programs, typed by its path, is told where its data is.
+    let args = match crate::log::flag_for(Path::new(&program)) {
+        Some(flag) if args.is_empty() => flag.to_string(),
+        Some(flag) => format!("{args} {flag}"),
+        None => args,
+    };
+    Some((program, args, home))
+}
+
+/// `name` in `folder` when it is relative (no drive, not starting with a backslash); a whole path,
+/// a web address or a Windows place (shell:, ::) as it is.
+pub fn in_folder(folder: &Path, name: &str) -> PathBuf {
+    let p = Path::new(name);
+    let whole = p.is_absolute() || name.starts_with(['\\', '/']) || name.get(1..2) == Some(":") || name.contains("://");
+    if whole || name.starts_with("shell:") || name.starts_with("::") { p.to_path_buf() } else { folder.join(name) }
+}
+
 /// The owner's Documents folder.
 pub fn documents_folder() -> Option<PathBuf> {
     known_folder(&FOLDERID_Documents)
@@ -263,6 +346,56 @@ pub fn biggest_at(index: i32) -> Option<Icon> {
     list_picture(SHIL_JUMBO, index, 256, 48)
         .or_else(|| list_picture(SHIL_EXTRALARGE, index, 48, 32))
         .or_else(|| list_picture(SHIL_LARGE, index, 32, 32))
+}
+
+/// The largest real picture the shell has of `path` (`biggest_at`), for a picture made smaller by a
+/// box filter afterwards (the 3.1 look's reduction, `bevel_core::win31::reduce`). The thread needs
+/// COM (`com::init`). `None` when the shell has none.
+pub fn largest_file_icon(path: &str) -> Option<Icon> {
+    biggest_at(icon_index(path)?)
+}
+
+/// A window's identity as Windows' taskbar groups it (its property store's
+/// `System.AppUserModel.ID`): a Store app's "<package family>!<app>" also for the frame window that
+/// hosts it (Calculator's, Settings'), where the window's program file says nothing. `None` when
+/// the window has none. A read of the window's own properties: no other program is asked.
+pub fn window_app_id(window: isize) -> Option<String> {
+    use windows_sys::Win32::Foundation::PROPERTYKEY;
+    use windows_sys::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
+    use windows_sys::Win32::UI::Shell::PropertiesSystem::SHGetPropertyStoreForWindow;
+    /// IPropertyStore's interface id (propsys.h).
+    const IID_IPROPERTY_STORE: GUID = GUID::from_u128(0x886d8eeb_8cf2_4446_8d02_cdba1dbdcf99);
+    /// PKEY_AppUserModel_ID (propkey.h).
+    const KEY: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3), pid: 5 };
+    /// VT_LPWSTR.
+    const VT_LPWSTR: u16 = 31;
+    type GetValue = unsafe extern "system" fn(*mut c_void, *const PROPERTYKEY, *mut PROPVARIANT) -> i32;
+    const GET_VALUE: usize = 5;
+    let mut store: *mut c_void = null_mut();
+    // SAFETY: a window handle (a stale one just fails), the interface id it is asked for and a
+    // valid out-pointer.
+    let hr = unsafe { SHGetPropertyStoreForWindow(window as windows_sys::Win32::Foundation::HWND, &IID_IPROPERTY_STORE, &mut store) };
+    if hr < 0 || store.is_null() {
+        return None;
+    }
+    let mut value = PROPVARIANT::default();
+    // SAFETY: `store` is a live IPropertyStore whose table has GetValue at its sixth place
+    // (propsys.h); a VT_LPWSTR value is a terminated string the value owns; it is read before the
+    // value is cleared and the store released, each exactly once.
+    unsafe {
+        let hr = crate::com::method::<GetValue>(store, GET_VALUE)(store, &KEY, &mut value);
+        let v = &value.Anonymous.Anonymous;
+        let text = if hr >= 0 && v.vt == VT_LPWSTR && !v.Anonymous.pwszVal.is_null() {
+            let p = v.Anonymous.pwszVal;
+            let len = (0..).take_while(|&i| *p.add(i) != 0).count();
+            Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, len)))
+        } else {
+            None
+        };
+        PropVariantClear(&mut value);
+        crate::com::release(store);
+        text.filter(|t| !t.is_empty())
+    }
 }
 
 /// Picture `index` of the system's list `which` (`native` square); `None` when only its top-left

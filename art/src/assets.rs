@@ -45,11 +45,11 @@ pub(crate) const ENTRIES: &[Entry] = &[
     // (the search hint), drawn by the owner's Windows 7 Reference PC, with their coverage levels;
     // and how Windows 7 lays a level of black, white, 6D6D6D and 575757 over each background value.
     // Windows 7's dialog letters (its property sheets): Tahoma 8 pt (11 px) with ClearType, regular
-    // and bold, drawn by the Windows 7 VM (core/tests/seven_sheets.rs `make_tahoma_letters`).
+    // and bold, drawn by the contributor's Windows 7 VM (core/tests/seven_sheets.rs `make_tahoma_letters`).
     file!("letters/tahoma-11px-cleartype", EVERY_LOOK, TrueColor, "fonts/tahoma-11px-cleartype.glyphs"),
     file!("letters/tahoma-11px-bold-cleartype", EVERY_LOOK, TrueColor, "fonts/tahoma-11px-bold-cleartype.glyphs"),
-    // And the windows' captions: Segoe UI 9 pt as the VM's GDI draws it (its advances are the
-    // caption's; the Reference PC's Segoe UI 12 below runs shorter), LETTERS=segoe.
+    // And the windows' captions: Segoe UI 9 pt as the contributor's VM's GDI draws it (its advances are the
+    // caption's; the Segoe UI 12 below runs shorter), LETTERS=segoe.
     file!("letters/segoe-ui-12px-gdi-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-12px-gdi-cleartype.glyphs"),
     file!("letters/segoe-ui-12px-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-12px-cleartype.glyphs"),
     file!("letters/segoe-ui-15px-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-15px-cleartype.glyphs"),
@@ -73,6 +73,9 @@ pub(crate) const ENTRIES: &[Entry] = &[
     // Notepad's letters in Windows 95 and 98: Fixedsys, 8 x 15, read from Windows' own vgafix.fon
     // (the same 224 letters as 98's VGAFIX.FON: the Notepad survey of 2026-12-01).
     file!("letters/fixedsys-15px", EVERY_LOOK, TrueColor, "fonts/fixedsys-15px.glyphs"),
+    // Windows 3.1's System font: VGASYS.FON (Windows 11's vgasys.fon is the 3.1 Reference PC's
+    // file byte for byte), 16 pixels, code page 1252's 224 letters.
+    file!("letters/system-16px", EVERY_LOOK, TrueColor, "fonts/system-16px.glyphs"),
     // Notepad's letters in Windows 2000 and XP: Lucida Console 10 pt (13 px, 8 x 13 cells), as this
     // PC's GDI draws it without smoothing (the same pixels as 2000's and XP's but the comma: the
     // Notepad survey of 2026-12-01, `gdicmp.ps1`).

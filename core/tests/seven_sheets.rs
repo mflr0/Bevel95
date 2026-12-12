@@ -40,6 +40,7 @@ fn values() -> Values {
         desktop: true,
         programs: bevel_core::programs::Shown::Everything,
         windows_key: bevel_core::config::WindowsKey::Find,
+        win_e_classic: true,
         quick_search_all: false,
         battery_percent: false,
         update_check: true,
@@ -113,15 +114,15 @@ fn write_seven_sheets() {
     println!("{}", out.display());
 }
 
-/// The coverage levels of the Windows 7 VM's ClearType, white on black (its contrast 1200).
+/// The coverage levels of the contributor's Windows 7 VM's ClearType, white on black (its contrast 1200).
 const VM_LEVELS: [u32; 7] = [0, 58, 102, 144, 182, 219, 255];
 
-/// Writes art/assets/fonts/tahoma-11px[-bold]-cleartype.glyphs from the Windows 7 VM's own letters:
+/// Writes art/assets/fonts/tahoma-11px[-bold]-cleartype.glyphs from the contributor's Windows 7 VM's own letters:
 /// `tahomab.ps1`'s capture, black on white (or `tahoma.ps1`'s, white on black) (`TAHOMA_SHOT`, a PNG of the guest's screen) and its advances
 /// (`TAHOMA_TXT`). Each letter is drawn white on black in a 24-pixel cell from (16, 14), 40 a row,
 /// the bold 6 rows of cells below the regular.
 #[test]
-#[ignore = "writes art/assets/fonts from the Windows 7 VM's capture; run on request"]
+#[ignore = "writes art/assets/fonts from the contributor's Windows 7 VM's capture; run on request"]
 fn make_tahoma_letters() {
     use bevel_core::text::{Font, Glyph};
     let shot = std::env::var("TAHOMA_SHOT").expect("TAHOMA_SHOT");
@@ -199,7 +200,7 @@ fn the_cleartype_letters_keep_tahomas_advances() {
     }
 }
 
-/// Windows 7's Taskbar and Start Menu Properties, Taskbar page, laid out at the VM's own child
+/// Windows 7's Taskbar and Start Menu Properties, Taskbar page, laid out at the contributor's VM's own child
 /// rectangles (sheet7.ps1, the window at (100, 100)) and painted with Bevel95's 7 painters: what
 /// the sheets' controls, letters and frame are compared with, pixel by pixel.
 fn windows_7s_taskbar_page(glass: Framebuffer) -> Framebuffer {
@@ -332,10 +333,10 @@ fn read_png(path: &Path) -> Framebuffer {
     fb
 }
 
-/// Writes the Taskbar page painted by Bevel95 next to the VM's (`VM_SHEET`: the 414 x 461 crop)
+/// Writes the Taskbar page painted by Bevel95 next to the contributor's VM's (`VM_SHEET`: the 414 x 461 crop)
 /// with the differing pixels marked, and counts them in the client and in the frame.
 #[test]
-#[ignore = "compares with the Windows 7 VM's capture; run on request"]
+#[ignore = "compares with the contributor's Windows 7 VM's capture; run on request"]
 fn compare_windows_7s_taskbar_page() {
     let vm = read_png(Path::new(&std::env::var("VM_SHEET").expect("VM_SHEET")));
     // A whole screen: the sheet stands at (100, 100).
@@ -346,7 +347,7 @@ fn compare_windows_7s_taskbar_page() {
     } else {
         vm
     };
-    // The glass: Sky (the VM's colour) over the VM's desktop where the sheet stands (`VM_BEHIND`:
+    // The glass: Sky (the contributor's VM's colour) over the contributor's VM's desktop where the sheet stands (`VM_BEHIND`:
     // the whole screen, the sheet closed), as the platform makes it (`glass::bare_glass_at`).
     let behind = read_png(Path::new(&std::env::var("VM_BEHIND").expect("VM_BEHIND")));
     let glass = bevel_core::seven::glass::glass(&behind, 100, 100, 414, 461, &bevel_core::seven::glass::Colorization::default());
@@ -371,10 +372,10 @@ fn compare_windows_7s_taskbar_page() {
     println!("differing pixels: client {inside}, frame {outside}");
 }
 
-/// Windows 7's scroll bar against the VM's Customize Start Menu list (`VM_SCROLL`, the whole
+/// Windows 7's scroll bar against the contributor's VM's Customize Start Menu list (`VM_SCROLL`, the whole
 /// screen: the bar at (465, 204), 17 x 271, its thumb 60 rows from row 221), with its count.
 #[test]
-#[ignore = "needs the Windows 7 VM's capture"]
+#[ignore = "needs the contributor's Windows 7 VM's capture"]
 fn compare_windows_7s_scroll_bar() {
     use bevel_core::fb::Rect;
     let vm = read_png(Path::new(&std::env::var("VM_SCROLL").expect("VM_SCROLL")));

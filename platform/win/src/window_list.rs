@@ -63,7 +63,7 @@ unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
 pub(crate) fn belongs_on_taskbar(hwnd: HWND) -> bool {
     // The classic desktop never does, and asking it for its title would wait for its thread,
     // which Explorer's can hold up (`desktop.rs`); nor do the Monitor Lines (brief 102).
-    if crate::desktop::is_ours(hwnd) || crate::monitor_lines::is_ours(hwnd) {
+    if crate::desktop::is_ours(hwnd) || crate::monitor_lines::is_ours(hwnd) || crate::orb_cap::is_ours(hwnd) {
         return false;
     }
     // SAFETY: read-only queries; all accept any window handle.
@@ -196,6 +196,33 @@ fn window_kind(class: &str) -> &'static str {
         "ConsoleWindowClass" | "PseudoConsoleWindow" => "a console window",
         "" => "a window without a class",
         _ => "another program's window",
+    }
+}
+
+/// A window's Store-app identity ("<package family>!<app>"), if it has one: the window's own
+/// (`shell::window_app_id`: also a frame window hosting a Store app), else its process's when the
+/// process runs from a package (today's Notepad and Paint). Never the title.
+pub fn app_id(hwnd: HWND) -> Option<String> {
+    use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+    if let Some(id) = bevel_winkit::shell::window_app_id(hwnd as isize) {
+        return Some(id);
+    }
+    let pid = process_id(hwnd);
+    // SAFETY: the handle is closed after use; the buffer's length is passed in and out.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u16; 256];
+        let mut len = buf.len() as u32;
+        let r = GetApplicationUserModelId(process, &mut len, buf.as_mut_ptr());
+        CloseHandle(process);
+        if r != 0 {
+            return None;
+        }
+        let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        (n > 0).then(|| String::from_utf16_lossy(&buf[..n]))
     }
 }
 

@@ -8,8 +8,8 @@
 //! behind it, as the box of hidden icons (tray_box.rs), whose machinery it follows.
 //!
 //! Not shown (shortcut: Windows 7's tooltips over the picture and the mute button, the focus
-//! rectangle after Tab, the sound Windows 7 played when the volume was let go; upgrade when the
-//! owner asks for them).
+//! rectangle after Tab, the sound Windows 7 played when the volume was let go; upgrade if they are
+//! wanted).
 
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
@@ -79,9 +79,11 @@ struct Open {
     glow_at: Instant,
 }
 
-/// The Aero flyout's glass behind its window (without the reflection), and its screen.
+/// The Aero flyout's glass behind its window (without the reflection), whether that glass was read
+/// (else one colour stands in until it is: `glass::bare_glass_at`), and its screen.
 struct Aero {
     glass: Framebuffer,
+    read: bool,
     monitor: Rect,
 }
 
@@ -180,8 +182,8 @@ fn laid_out(dpi: Dpi, factor: Scale, centre: i32, bar_top: i32, screen: Rect, ae
         let glass = with_app(|app| (app.monitor, app.seven_color, app.seven_transparency)).and_then(|(monitor, color, clear)| {
             crate::glass::bare_glass_at(BAR_HWND.load(Ordering::SeqCst) as HWND, rect, &monitor, color, clear)
         });
-        if let Some(glass) = glass {
-            return (layout, rect, Some(Aero { glass, monitor: screen }));
+        if let Some((glass, read)) = glass {
+            return (layout, rect, Some(Aero { glass, read, monitor: screen }));
         }
     }
     let layout = volume::layout(dpi, 1);
@@ -216,6 +218,24 @@ pub fn close(give_back_focus: bool) -> bool {
         DestroyWindow(open.hwnd);
     }
     true
+}
+
+/// The bar was painted: the glass asked for when the flyout opened is taken once it is read (the
+/// glass's thread repaints the bar then; the bar's thread never waits for it).
+pub fn follow() {
+    let Some((hwnd, rect)) = with_open(|o| o.aero.as_ref().is_some_and(|a| !a.read).then_some((o.hwnd, o.rect))).flatten() else {
+        return;
+    };
+    let glass = with_app(|app| (app.monitor, app.seven_color, app.seven_transparency))
+        .and_then(|(monitor, color, clear)| crate::glass::bare_glass_at(BAR_HWND.load(Ordering::SeqCst) as HWND, rect, &monitor, color, clear));
+    if let Some((glass, true)) = glass {
+        with_open(|o| {
+            if let Some(a) = o.aero.as_mut() {
+                (a.glass, a.read) = (glass, true);
+            }
+        });
+        repaint(hwnd);
+    }
 }
 
 /// The part under a point of the window.
@@ -420,11 +440,7 @@ fn glow_step(hwnd: HWND, started: bool) {
         bevel_core::seven_bar::step_glow(&mut o.glow, pointer, ms)
     })
     .unwrap_or(false);
-    if moving {
-        crate::frame::start(hwnd, GLOW);
-    } else {
-        crate::frame::stop(hwnd, GLOW);
-    }
+    crate::frame::run(hwnd, GLOW, with_open(|o| o.aero.is_some()).unwrap_or(false), moving);
     repaint(hwnd);
 }
 

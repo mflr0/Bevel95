@@ -556,6 +556,7 @@ fn properties_scene(theme: &Theme, era: Era, fonts: &Fonts, sheet: properties::S
         desktop: true,
         programs: Shown::Everything,
         windows_key: bevel_core::config::WindowsKey::Find,
+        win_e_classic: true,
         quick_search_all: false,
         battery_percent: false,
         update_check: true,
@@ -606,6 +607,7 @@ fn settings_values(theme: &Theme, era: Era) -> properties::Values {
         desktop: true,
         programs: Shown::Everything,
         windows_key: bevel_core::config::WindowsKey::Find,
+        win_e_classic: true,
         quick_search_all: false,
         battery_percent: false,
         update_check: true,
@@ -643,6 +645,7 @@ fn quarter_size_scene(theme: &Theme, era: Era, fonts: &Fonts, open: Option<prope
         desktop: true,
         programs: Shown::Everything,
         windows_key: bevel_core::config::WindowsKey::Find,
+        win_e_classic: true,
         quick_search_all: false,
         battery_percent: false,
         update_check: true,
@@ -841,6 +844,7 @@ fn programs_scene(theme: &Theme, era: Era, fonts: &Fonts, shown: Shown) -> Frame
         desktop: true,
         programs: Shown::Everything,
         windows_key: bevel_core::config::WindowsKey::Find,
+        win_e_classic: true,
         quick_search_all: false,
         battery_percent: false,
         update_check: true,
@@ -3318,7 +3322,7 @@ fn seven_box_scene(dpi: bevel_core::seven::Dpi) -> Framebuffer {
         clock_space: space,
         ..seven::SevenBar::default()
     };
-    let b = overflow::layout(dpi, 3, 1);
+    let b = overflow::layout(dpi, 3, false);
     let gap = 20 * dpi.quarters() / 4;
     let mut screen = Framebuffer::new(width, gap + b.height + l.height, rgb(0x3A6EA5));
     let mut fb = Framebuffer::new(width, l.height, 0);

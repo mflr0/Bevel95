@@ -85,6 +85,11 @@ impl Hosted for DialogHost {
 
 /// Opens a dialog (closing one that is already open).
 pub fn open(kind: DialogKind) {
+    open_choosing(kind, None);
+}
+
+/// Opens a dialog with Shut Down's `choice` chosen (the Vista style's power menu).
+fn open_choosing(kind: DialogKind, choice: Option<ShutDownChoice>) {
     close();
     let Some((era, monitor, bar_top, style)) = with_app(|app| (app.era, app.monitor, app.bar_top_on_screen(), app.bar_style)) else {
         return;
@@ -101,7 +106,10 @@ pub fn open(kind: DialogKind) {
         DIM.with(|d| *d.borrow_mut() = Some(dim));
     }
     let history = if kind == DialogKind::Run { history() } else { Vec::new() };
-    let dialog = if xp { Dialog::new_xp(kind) } else { Dialog::new(kind, era) };
+    let mut dialog = if xp { Dialog::new_xp(kind) } else { Dialog::new(kind, era) };
+    if let Some(choice) = choice {
+        dialog.preselect(choice);
+    }
     let mut form = DialogWindow::new(dialog, history);
     // Run's list opens above the field where it would reach past the screen's bottom edge
     // (Windows' rule, measured on the reference PCs: the screen's edge, not the taskbar's top).
@@ -268,6 +276,20 @@ fn activate(part: Part) {
     match (d.kind, part) {
         (_, Part::TitleClose | Part::Cancel | Part::No) => close(),
         (_, Part::TitleHelp | Part::Help) => launch("https://support.microsoft.com/windows"),
+        // Ctrl+Shift with Enter or OK: as administrator, as today's Windows' Run box does (GitHub
+        // issue 51). The box closes and Windows shows its own prompt; a failure shows Windows' own
+        // message (ShellExecuteEx's), a cancelled prompt nothing.
+        (DialogKind::Run, Part::Ok) if bevel_winkit::elevate::asked_by_keys() == bevel_core::elevate::Verb::Admin => {
+            let text = d.text.clone();
+            remember(&text);
+            close();
+            let spawned = bevel_winkit::worker::spawn("run as administrator", move || {
+                let _ = bevel_winkit::shell::run_typed_as_admin(&text, null_mut());
+            });
+            if let Err(e) = spawned {
+                log(&format!("Run: could not start a thread to run as administrator: {e}"));
+            }
+        }
         (DialogKind::Run, Part::Ok) => {
             if run_command(&d.text) {
                 remember(&d.text);
@@ -303,6 +325,27 @@ fn activate(part: Part) {
         _ => {}
     }
 }
+/// Carries out an entry of the Vista style's power menu (its Start menu's arrow button). Lock and
+/// Switch User both lock the session at once (today's Windows signs another account in from its lock
+/// screen); Sleep is Stand by, at once. Restart and Shut Down open the Shut Down window with that
+/// choice chosen, and Log Off the look's Log Off question, as Bevel95's other looks ask (2026-12-09:
+/// never a restart, a shut down or a log off from one click; Vista itself did them at once).
+pub fn vista_power(choice: bevel_core::seven_start::VistaPower) {
+    use bevel_core::seven_start::VistaPower;
+    match choice {
+        VistaPower::SwitchUser | VistaPower::Lock => shut_down(ShutDownChoice::SwitchUser),
+        VistaPower::Sleep => shut_down(ShutDownChoice::StandBy),
+        VistaPower::LogOff => open(DialogKind::LogOff),
+        VistaPower::Restart => open_choosing(DialogKind::ShutDown, Some(ShutDownChoice::Restart)),
+        VistaPower::ShutDown => open_choosing(DialogKind::ShutDown, Some(ShutDownChoice::ShutDown)),
+    }
+}
+
+/// Locks the session (Vista's lock button): Windows' own lock screen.
+pub fn lock() {
+    shut_down(ShutDownChoice::SwitchUser);
+}
+
 /// Shuts down, restarts, logs off or sleeps. (Windows' own shutdown.exe does the first two,
 /// so Windows asks programs with unsaved work as usual.)
 fn shut_down(choice: ShutDownChoice) {
@@ -382,68 +425,12 @@ fn enable_shutdown_privilege() {
 /// Starts what was typed in Run: a program (with arguments), a document, a folder or an
 /// address, as Windows' Run box does. Returns false if Windows could not start it.
 fn run_command(text: &str) -> bool {
-    let text = text.trim();
-    if text.is_empty() {
-        return false;
-    }
-    // A relative name means one in the person's own folder, as in Windows' Run (which starts
-    // programs there), then the PATH and the registered programs (ShellExecute); never one in
-    // Bevel95's own folder (the second safety review of 2026-11-18, C2).
-    let home = bevel_winkit::shell::profile_folder().unwrap_or_else(std::env::temp_dir);
-    let exists = |p: &str| {
-        let w = wide(&in_folder(&home, p).to_string_lossy());
-        // SAFETY: a null-terminated path.
-        unsafe { windows_sys::Win32::Storage::FileSystem::GetFileAttributesW(w.as_ptr()) != u32::MAX }
-    };
-    // "program" args, quoted; else the longest existing prefix before a space; else the first word.
-    let (program, args) = if let Some(rest) = text.strip_prefix('"') {
-        match rest.split_once('"') {
-            Some((p, a)) => (p.to_string(), a.trim().to_string()),
-            None => (rest.to_string(), String::new()),
-        }
-    } else if exists(text) || !text.contains(' ') {
-        (text.to_string(), String::new())
-    } else {
-        let split = text.match_indices(' ').map(|(i, _)| i).rev().find(|&i| exists(&text[..i]));
-        let i = split.unwrap_or_else(|| text.find(' ').unwrap_or(text.len()));
-        (text[..i].to_string(), text[i..].trim().to_string())
-    };
-    // Found in the person's folder: handed over whole. Otherwise as typed (the PATH, App Paths).
-    let program = if exists(&program) { in_folder(&home, &program).to_string_lossy().into_owned() } else { program };
-    // One of a portable copy's own programs, typed by its path, is told where its data is.
-    let args = match crate::log::flag_for(std::path::Path::new(&program)) {
-        Some(flag) if args.is_empty() => flag.to_string(),
-        Some(flag) => format!("{args} {flag}"),
-        None => args,
-    };
-    let (verb, file, params, folder) = (wide("open"), wide(&program), wide(&args), wide(&home.to_string_lossy()));
-    let params_ptr = if args.is_empty() { null() } else { params.as_ptr() };
-    // SAFETY: valid null-terminated strings.
-    let result = unsafe {
-        windows_sys::Win32::UI::Shell::ShellExecuteW(
-            null_mut(),
-            verb.as_ptr(),
-            file.as_ptr(),
-            params_ptr,
-            folder.as_ptr(),
-            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
-        )
-    };
-    if result as usize <= 32 {
-        log(&format!("Run: could not start {} (ShellExecute error {})", crate::log::typed_kind(text), result as usize));
-        return false;
-    }
-    log(&format!("Run: started {}", crate::log::typed_kind(text)));
-    true
+    // The one way a typed command is started, shared with Program Manager's Run (`winkit::shell`).
+    bevel_winkit::shell::run_typed(text, false)
 }
 
-/// `name` in `folder` when it is relative (no drive, not starting with a backslash); a whole path,
-/// a web address or a Windows place (shell:, ::) as it is.
-fn in_folder(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
-    let p = std::path::Path::new(name);
-    let whole = p.is_absolute() || name.starts_with(['\\', '/']) || name.get(1..2) == Some(":") || name.contains("://");
-    if whole || name.starts_with("shell:") || name.starts_with("::") { p.to_path_buf() } else { folder.join(name) }
-}
+#[cfg(test)]
+use bevel_winkit::shell::in_folder;
 
 fn history_path() -> std::path::PathBuf {
     data_dir().join("run-history.txt")
